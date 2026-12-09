@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>JApp</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.4.1">
+    <link rel="stylesheet" href="style.css?v=1.4.2">
 </head>
 <body tabindex="0">
     <div class="background-shape shape1"></div>
@@ -200,6 +200,17 @@
                         <button type="button" class="preset-slot" data-slot="A" title="雙擊或右鍵可改名">A</button>
                         <button type="button" class="preset-slot" data-slot="B" title="雙擊或右鍵可改名">B</button>
                         <button type="button" class="preset-slot" data-slot="C" title="雙擊或右鍵可改名">C</button>
+                        <span class="preset-help-wrap">
+                            <button id="syncPresetHelp" type="button" class="preset-help" title="使用說明">?</button>
+                            <span id="syncPresetHelpPop" class="preset-help-pop hidden">
+                                <b>組合使用說明</b>
+                                1. 先選「預設／A／B／C」其中一組，再載入影片、調整欄位數與重播片段。<br>
+                                2. 按「儲存組合」：存下欄位數、每欄影片、每部影片的音量與三段重播片段。<br>
+                                3. 點其他組合即可切換；切回來會還原該組儲存的內容。<br>
+                                4. 雙擊或右鍵 A／B／C 可改名。<br>
+                                5. 滑到影片上，左上角的 1／2／3 切換重播片段，起點、終點設定目前片段，重設鈕清除目前片段。
+                            </span>
+                        </span>
                         <span id="syncPresetHint" class="preset-hint"></span>
                     </div>
                 </div>
@@ -529,9 +540,14 @@
                 <iframe id="videoPlayer" src="" frameborder="0" allowfullscreen></iframe>
                 <div id="modalLoopOverlay" class="modal-loop-overlay hidden">
                     <div class="modal-loop-buttons">
+                        <span class="loop-slot-group" title="三段重播片段，點數字切換">
+                            <button type="button" class="loop-slot active" data-slot="0">1</button>
+                            <button type="button" class="loop-slot" data-slot="1">2</button>
+                            <button type="button" class="loop-slot" data-slot="2">3</button>
+                        </span>
                         <button id="modalLoopStartBtn" class="loop-btn">起點</button>
                         <button id="modalLoopEndBtn" class="loop-btn">終點</button>
-                        <button id="modalLoopResetBtn" class="loop-btn" title="取消重播區間">重設</button>
+                        <button id="modalLoopResetBtn" class="loop-btn" title="清除目前選取的片段">重設</button>
                     </div>
                     <span id="modalLoopTime" class="loop-time-display">未設定</span>
                     <span id="modalLoopCode" class="sync-code-badge"></span>
@@ -576,6 +592,6 @@
     <!-- Floating Restore UI Button for Stealth Mode -->
     <button id="restoreUiBtn" class="stealth-restore-btn hidden" title="按 Esc 鍵或點擊此處可恢復完整介面">🖥️ 顯示 UI (Esc)</button>
 
-    <script src="script.js?v=1.4.1"></script>
+    <script src="script.js?v=1.4.2"></script>
 </body>
 </html>

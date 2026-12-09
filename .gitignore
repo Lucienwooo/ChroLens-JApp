@@ -26,3 +26,6 @@ main/dist_update/
 # Local scratch
 _unused/
 fix_priority_queue.py
+
+# Local handover notes
+.agents/

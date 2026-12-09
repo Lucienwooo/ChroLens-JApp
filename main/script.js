@@ -1836,16 +1836,14 @@ function swapPanes(id1, id2) {
 
     const info1 = (data1 && !p1.classList.contains('empty-pane')) ? { 
         url: p1.querySelector('iframe') ? p1.querySelector('iframe').src : '', 
-        obj: data1.videoObj, 
-        start: data1.start, 
-        end: data1.end 
+        obj: data1.videoObj,
+        seg: {segments: data1.segments, index: data1.segIndex}
     } : null;
     
     const info2 = (data2 && !p2.classList.contains('empty-pane')) ? { 
         url: p2.querySelector('iframe') ? p2.querySelector('iframe').src : '', 
-        obj: data2.videoObj, 
-        start: data2.start, 
-        end: data2.end 
+        obj: data2.videoObj,
+        seg: {segments: data2.segments, index: data2.segIndex}
     } : null;
 
     // Reset both cleanly without showing duplicate "已清空" toasts
@@ -1854,11 +1852,11 @@ function swapPanes(id1, id2) {
 
     if (info2) {
         p1.classList.remove('empty-pane');
-        setupPaneControls(p1, info2.url, info2.obj, info2.start, info2.end);
+        setupPaneControls(p1, info2.url, info2.obj, null, null, info2.seg);
     }
     if (info1) {
         p2.classList.remove('empty-pane');
-        setupPaneControls(p2, info1.url, info1.obj, info1.start, info1.end);
+        setupPaneControls(p2, info1.url, info1.obj, null, null, info1.seg);
     }
 
     if (info1) {
@@ -2027,36 +2025,16 @@ function clearLoopStart(paneId) {
     if (!data) return;
     data.start = null;
     data.end = null; // clearing start also clears end (end depends on start)
-    const pane = document.getElementById(paneId);
-    if (pane) {
-        const btnA = pane.querySelector('.btn-set-a');
-        const btnB = pane.querySelector('.btn-set-b');
-        const btnReset = pane.querySelector('.btn-reset');
-        const display = pane.querySelector('.loop-time-display');
-        if (btnA) { btnA.classList.remove('active-a'); btnA.innerHTML = '起點'; }
-        if (btnB) { btnB.classList.remove('active-b'); btnB.innerHTML = '終點'; btnB.disabled = true; }
-        if (btnReset) btnReset.style.display = 'none';
-        if (display) display.innerText = '未設定';
-    }
-    showToast('🗑️ 已清除起點（與終點）');
-    saveVideoSegmentMemory(paneId);
+    commitPaneSegment(paneId);
+    showToast(`已清除片段 ${data.segIndex + 1} 的起點與終點`);
 }
 
 function clearLoopEnd(paneId) {
     const data = syncPanesData[paneId];
     if (!data) return;
     data.end = null;
-    const pane = document.getElementById(paneId);
-    if (pane) {
-        const btnB = pane.querySelector('.btn-set-b');
-        const btnReset = pane.querySelector('.btn-reset');
-        const display = pane.querySelector('.loop-time-display');
-        if (btnB) { btnB.classList.remove('active-b'); btnB.innerHTML = '終點'; }
-        if (btnReset) btnReset.style.display = 'none';
-        if (display) display.innerText = data.start !== null ? `${formatTime(data.start)} ➡️ ...` : '未設定';
-    }
-    showToast('🗑️ 已清除終點');
-    saveVideoSegmentMemory(paneId);
+    commitPaneSegment(paneId);
+    showToast(`已清除片段 ${data.segIndex + 1} 的終點`);
 }
 
 async function addToSyncWatch(videoOrUrl, targetPaneId = null) {
@@ -2097,18 +2075,18 @@ async function addToSyncWatch(videoOrUrl, targetPaneId = null) {
         pane.classList.remove('empty-pane');
         
         // Before setupPaneControls, check if the video has saved segment memory
-        let start = null;
-        let end = null;
-        if (videoObj && videoObj.code) {
+        let segState = readReplaySegments(null);
+        const presetSegments = window.__syncPresetRestoring && videoObj &&
+            (Array.isArray(videoObj.segments) || replayNumber(videoObj.segmentStart) !== null);
+        if (presetSegments) {
+            segState = readReplaySegments(videoObj);
+        } else if (videoObj && videoObj.code) {
             const cleanTarget = videoObj.code.toLowerCase().trim();
             const favVideo = allVideos.find(v => (v.code || '').toLowerCase().trim() === cleanTarget);
-            if (favVideo) {
-                if (favVideo.segmentStart !== undefined && favVideo.segmentStart !== null) start = favVideo.segmentStart;
-                if (favVideo.segmentEnd !== undefined && favVideo.segmentEnd !== null) end = favVideo.segmentEnd;
-            }
+            if (favVideo) segState = readReplaySegments(favVideo);
         }
-        
-        setupPaneControls(pane, playerUrl, videoObj, start, end);
+
+        setupPaneControls(pane, playerUrl, videoObj, null, null, segState);
         if (syncPanesData[pane.id]) syncPanesData[pane.id].sourceUrl = url;
         if (!window.__syncPresetRestoring) showToast("已加入同步觀看");
     } else {
@@ -2417,7 +2395,14 @@ function setupAdBlockerForIframe(iframe, playerUrl) {
 }
 
 
-function setupPaneControls(pane, playerUrl, videoObj = null, start = null, end = null) {
+function setupPaneControls(pane, playerUrl, videoObj = null, start = null, end = null, segState = null) {
+    if (!segState) {
+        segState = readReplaySegments({segmentStart: start, segmentEnd: end});
+    }
+    const segments = segState.segments.map(item => item ? {...item} : null);
+    const segIndex = segState.index;
+    start = segments[segIndex] ? segments[segIndex].start : null;
+    end = segments[segIndex] ? segments[segIndex].end : null;
     const paneId = pane.id;
     
     // Reset any previous data/timer
@@ -2429,6 +2414,8 @@ function setupPaneControls(pane, playerUrl, videoObj = null, start = null, end =
         video: null,
         start: start,
         end: end,
+        segments: segments,
+        segIndex: segIndex,
         iframe: null,
         monitor: null,
         videoObj: videoObj,
@@ -2438,8 +2425,8 @@ function setupPaneControls(pane, playerUrl, videoObj = null, start = null, end =
     };
 
     const displayTime = (start !== null && end !== null) 
-        ? `${formatTime(start)} ➡️ ${formatTime(end)}` 
-        : (start !== null ? `${formatTime(start)} ➡️ ...` : "未設定");
+        ? `${formatTime(start)} → ${formatTime(end)}`
+        : (start !== null ? `${formatTime(start)} → ...` : "未設定");
         
     const startBtnText = start !== null ? formatTime(start) : "起點";
     const startBtnClass = start !== null ? "loop-btn btn-set-a active-a" : "loop-btn btn-set-a";
@@ -2455,9 +2442,12 @@ function setupPaneControls(pane, playerUrl, videoObj = null, start = null, end =
         <div class="sync-loop-overlay">
             <div class="loop-status-pill" draggable="true">
                 <div class="loop-btn-group">
+                    <span class="loop-slot-group" title="三段重播片段，點數字切換">
+                        ${[0, 1, 2].map(i => `<button class="loop-slot${i === segIndex ? ' active' : ''}${replaySegmentComplete(segments[i]) ? ' has' : ''}" data-slot="${i}" onclick="selectLoopSlot('${paneId}', ${i}); event.stopPropagation();" title="${replaySlotTitle(segments[i], i + 1)}">${i + 1}</button>`).join('')}
+                    </span>
                     <button class="${startBtnClass}" onclick="setLoopStart('${paneId}'); event.stopPropagation();" title="將當前時間設為起點">${startBtnText}</button>
                     <button class="${endBtnClass}" onclick="setLoopEnd('${paneId}'); event.stopPropagation();" title="將當前時間設為終點">${endBtnText}</button>
-                    <button class="loop-btn btn-reset" onclick="resetLoop('${paneId}'); event.stopPropagation();" title="取消重播範圍" style="display: inline-flex;">🔄</button>
+                    <button class="loop-btn btn-reset" onclick="resetLoop('${paneId}'); event.stopPropagation();" title="清除目前選取的片段" style="display: inline-flex;">🔄</button>
                     <button class="loop-btn btn-clear" onclick="clearSyncPane('${paneId}'); event.stopPropagation();" title="清空此播放欄位" style="background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.3); color: #f87171;">❌</button>
                 </div>
                 <span class="loop-time-display">${displayTime}</span>
@@ -2709,6 +2699,51 @@ function trackPaneVideo(paneId) {
     }, 20000);
 }
 
+// Replay segments: each video keeps up to REPLAY_SLOT_COUNT segments plus the selected one.
+// Stored as segments: [{start, end} | null, ...] and segmentIndex; segmentStart/segmentEnd mirror
+// the selected segment so older versions and older saved data keep working.
+const REPLAY_SLOT_COUNT = 3;
+
+function replayNumber(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? number : null;
+}
+
+function readReplaySegments(source) {
+    const segments = [];
+    for (let i = 0; i < REPLAY_SLOT_COUNT; i++) {
+        const item = source && Array.isArray(source.segments) ? source.segments[i] : null;
+        const start = item ? replayNumber(item.start) : null;
+        segments.push(start === null ? null : {start, end: replayNumber(item.end)});
+    }
+    if (!segments.some(Boolean) && source) {
+        const start = replayNumber(source.segmentStart);
+        if (start !== null) segments[0] = {start, end: replayNumber(source.segmentEnd)};
+    }
+    let index = parseInt(source && source.segmentIndex, 10);
+    if (!(index >= 0 && index < REPLAY_SLOT_COUNT)) index = 0;
+    return {segments, index};
+}
+
+function writeReplaySegments(target, segments, index) {
+    if (!target) return;
+    target.segments = segments.map(item => item ? {start: item.start, end: item.end} : null);
+    target.segmentIndex = index;
+    const current = segments[index];
+    target.segmentStart = current ? current.start : null;
+    target.segmentEnd = current ? current.end : null;
+}
+
+function replaySegmentComplete(item) {
+    return Boolean(item) && item.end !== null && item.end > item.start;
+}
+
+function replaySlotTitle(item, number) {
+    if (!item) return `片段 ${number}：未設定`;
+    return `片段 ${number}：${formatTime(item.start)} → ${item.end === null ? '...' : formatTime(item.end)}`;
+}
+
 function formatTime(secs) {
     if (isNaN(secs)) return "00:00";
     const h = Math.floor(secs / 3600);
@@ -2736,20 +2771,9 @@ function setLoopStart(paneId) {
     }
     
     data.start = video.currentTime;
-    
-    const pane = document.getElementById(paneId);
-    const btnA = pane.querySelector('.btn-set-a');
-    const btnB = pane.querySelector('.btn-set-b');
-    const display = pane.querySelector('.loop-time-display');
-    
-    btnA.classList.add('active-a');
-    btnA.innerHTML = `${formatTime(data.start)}`;
-    btnB.disabled = false;
-    
-    display.innerText = `${formatTime(data.start)} ➡️ ...`;
-    showToast(`📍 起點設定成功: ${formatTime(data.start)}`);
-    
-    saveVideoSegmentMemory(paneId);
+    data.end = null;
+    commitPaneSegment(paneId);
+    showToast(`片段 ${data.segIndex + 1} 起點：${formatTime(data.start)}`);
 }
 
 function setLoopEnd(paneId) {
@@ -2770,73 +2794,81 @@ function setLoopEnd(paneId) {
     }
     
     data.end = current;
-    
-    const pane = document.getElementById(paneId);
-    if (pane) {
-        const btnA = pane.querySelector('.btn-set-a');
-        const btnB = pane.querySelector('.btn-set-b');
-        const btnReset = pane.querySelector('.btn-reset');
-        const display = pane.querySelector('.loop-time-display');
-        
-        if (btnA) {
-            btnA.classList.add('active-a');
-            btnA.innerHTML = `${formatTime(data.start)}`;
-        }
-        if (btnB) {
-            btnB.classList.add('active-b');
-            btnB.innerHTML = `${formatTime(data.end)}`;
-            btnB.disabled = false;
-        }
-        if (btnReset) {
-            btnReset.style.display = 'inline-flex';
-        }
-        if (display) {
-            display.innerText = `${formatTime(data.start)} ➡️ ${formatTime(data.end)}`;
-        }
-    }
-    
+    commitPaneSegment(paneId);
+
     // 當下就是終點了，設定後立刻回到起點播放
     video.currentTime = data.start;
-    
-    showToast(`🔁 終點已設定: ${formatTime(data.end)}，已回到起點重播 (${formatTime(data.start)} ~ ${formatTime(data.end)})`);
-    
-    saveVideoSegmentMemory(paneId);
+
+    showToast(`片段 ${data.segIndex + 1} 開始重播：${formatTime(data.start)} → ${formatTime(data.end)}`);
 }
 
 function resetLoop(paneId) {
     const data = syncPanesData[paneId];
-    if (data) {
-        data.start = null;
-        data.end = null;
-    }
-    
-    const pane = document.getElementById(paneId);
-    if (pane) {
-        const btnA = pane.querySelector('.btn-set-a');
-        const btnB = pane.querySelector('.btn-set-b');
-        const btnReset = pane.querySelector('.btn-reset');
-        const display = pane.querySelector('.loop-time-display');
-        
-        if (btnA) {
-            btnA.classList.remove('active-a');
-            btnA.innerHTML = "起點";
-        }
-        if (btnB) {
-            btnB.classList.remove('active-b');
-            btnB.innerHTML = "終點";
-            btnB.disabled = false;
-        }
-        
-        if (btnReset) {
-            btnReset.style.display = 'inline-flex';
-        }
-        if (display) {
-            display.innerText = "未設定";
-        }
-    }
-    showToast("🔄 已取消重播範圍");
-    
+    if (!data) return;
+    data.start = null;
+    data.end = null;
+    commitPaneSegment(paneId);
+    showToast(`已清除片段 ${data.segIndex + 1}`);
+}
+
+// Store the pane's current start/end into its selected slot, repaint and remember it.
+function commitPaneSegment(paneId) {
+    const data = syncPanesData[paneId];
+    if (!data) return;
+    data.segments[data.segIndex] = data.start === null ? null : {start: data.start, end: data.end};
+    paintPaneLoop(paneId);
     saveVideoSegmentMemory(paneId);
+}
+
+function paintPaneLoop(paneId) {
+    const data = syncPanesData[paneId];
+    const pane = document.getElementById(paneId);
+    if (!data || !pane) return;
+    const btnA = pane.querySelector('.btn-set-a');
+    const btnB = pane.querySelector('.btn-set-b');
+    const display = pane.querySelector('.loop-time-display');
+    if (btnA) {
+        btnA.classList.toggle('active-a', data.start !== null);
+        btnA.textContent = data.start !== null ? formatTime(data.start) : '起點';
+    }
+    if (btnB) {
+        btnB.classList.toggle('active-b', data.end !== null);
+        btnB.textContent = data.end !== null ? formatTime(data.end) : '終點';
+        btnB.disabled = false;
+    }
+    if (display) {
+        display.textContent = data.start === null
+            ? '未設定'
+            : `${formatTime(data.start)} → ${data.end === null ? '...' : formatTime(data.end)}`;
+    }
+    pane.querySelectorAll('.loop-slot').forEach(button => {
+        const index = Number(button.dataset.slot);
+        const item = data.segments[index];
+        button.classList.toggle('active', index === data.segIndex);
+        button.classList.toggle('has', replaySegmentComplete(item));
+        button.title = replaySlotTitle(item, index + 1) + '（點一下切換到此片段）';
+    });
+}
+
+function selectLoopSlot(paneId, index) {
+    const data = syncPanesData[paneId];
+    if (!data || index < 0 || index >= REPLAY_SLOT_COUNT) return;
+    data.segIndex = index;
+    const item = data.segments[index];
+    data.start = item ? item.start : null;
+    data.end = item ? item.end : null;
+    paintPaneLoop(paneId);
+    saveVideoSegmentMemory(paneId);
+    if (replaySegmentComplete(item)) {
+        const video = ensureActiveVideo(paneId);
+        if (video) {
+            video.currentTime = item.start;
+            video.play().catch(() => {});
+        }
+        showToast(`切換到片段 ${index + 1}：${formatTime(item.start)} → ${formatTime(item.end)}`);
+    } else {
+        showToast(`切換到片段 ${index + 1}（未設定，按起點／終點設定）`);
+    }
 }
 
 function saveVideoSegmentMemory(paneId) {
@@ -2850,9 +2882,8 @@ function saveVideoSegmentMemory(paneId) {
     const favVideo = allVideos.find(v => (v.code || '').toLowerCase().trim() === cleanTarget);
     
     if (favVideo) {
-        favVideo.segmentStart = data.start;
-        favVideo.segmentEnd = data.end;
-        
+        writeReplaySegments(favVideo, data.segments, data.segIndex);
+                
         if (window.pywebview) {
             window.pywebview.api.save_videos(allVideos).catch(e => console.error(e));
         }
@@ -3580,10 +3611,7 @@ function createVideoCardElement(v, source = 'fav') {
     const isFound = source === 'home' ? true : v.found;
     const url = v.url || '';
     const previewUrl = getPreviewUrl(v);
-    const hasReplayClip = source === 'fav' &&
-        Number.isFinite(v.segmentStart) &&
-        Number.isFinite(v.segmentEnd) &&
-        v.segmentEnd > v.segmentStart;
+    const hasReplayClip = source === 'fav' && readReplaySegments(v).segments.some(replaySegmentComplete);
 
     const imgHtml = imgSrc 
         ? `<img src="${imgSrc}" class="card-img" alt="Cover" loading="lazy">` 
@@ -4062,13 +4090,60 @@ function getPlayerVideoElement() {
     return null;
 }
 
-const modalLoopState = { start: null, end: null, timer: null };
+const modalLoopState = { start: null, end: null, timer: null, segments: [null, null, null], index: 0, videoCode: '' };
+
+function modalFavorite() {
+    const target = (modalLoopState.videoCode || '').toLowerCase().trim();
+    return target ? allVideos.find(v => (v.code || '').toLowerCase().trim() === target) : null;
+}
+
+function commitModalSegment() {
+    modalLoopState.segments[modalLoopState.index] = modalLoopState.start === null
+        ? null : {start: modalLoopState.start, end: modalLoopState.end};
+    const favorite = modalFavorite();
+    if (favorite) {
+        writeReplaySegments(favorite, modalLoopState.segments, modalLoopState.index);
+        if (window.pywebview) window.pywebview.api.save_videos(allVideos).catch(e => console.error(e));
+    }
+    updateModalLoopDisplay();
+}
+
+function selectModalLoopSlot(index) {
+    if (index < 0 || index >= REPLAY_SLOT_COUNT) return;
+    modalLoopState.index = index;
+    const item = modalLoopState.segments[index];
+    modalLoopState.start = item ? item.start : null;
+    modalLoopState.end = item ? item.end : null;
+    const favorite = modalFavorite();
+    if (favorite) {
+        writeReplaySegments(favorite, modalLoopState.segments, index);
+        if (window.pywebview) window.pywebview.api.save_videos(allVideos).catch(e => console.error(e));
+    }
+    updateModalLoopDisplay();
+    const video = getPlayerVideoElement();
+    if (replaySegmentComplete(item)) {
+        if (video) {
+            video.currentTime = item.start;
+            video.play().catch(() => {});
+        }
+        showToast(`切換到片段 ${index + 1}：${formatTime(item.start)} → ${formatTime(item.end)}`);
+    } else {
+        showToast(`切換到片段 ${index + 1}（未設定，按起點／終點設定）`);
+    }
+}
 
 function updateModalLoopDisplay() {
     const startButton = document.getElementById('modalLoopStartBtn');
     const endButton = document.getElementById('modalLoopEndBtn');
     const display = document.getElementById('modalLoopTime');
     const code = document.getElementById('modalLoopCode');
+    document.querySelectorAll('#modalLoopOverlay .loop-slot').forEach(button => {
+        const index = Number(button.dataset.slot);
+        const item = modalLoopState.segments[index];
+        button.classList.toggle('active', index === modalLoopState.index);
+        button.classList.toggle('has', replaySegmentComplete(item));
+        button.title = replaySlotTitle(item, index + 1) + '（點一下切換到此片段）';
+    });
     if (startButton) startButton.textContent = modalLoopState.start === null ? '起點' : formatTime(modalLoopState.start);
     if (endButton) endButton.textContent = modalLoopState.end === null ? '終點' : formatTime(modalLoopState.end);
     if (display) {
@@ -4081,9 +4156,14 @@ function updateModalLoopDisplay() {
 
 function setupModalLoopControls(enabled, videoObj = null) {
     if (modalLoopState.timer) clearInterval(modalLoopState.timer);
-    modalLoopState.start = null;
-    modalLoopState.end = null;
     modalLoopState.videoCode = videoObj ? getVideoCode(videoObj) : '';
+    const favorite = modalFavorite();
+    const state = readReplaySegments(favorite || null);
+    modalLoopState.segments = state.segments;
+    modalLoopState.index = state.index;
+    const current = state.segments[state.index];
+    modalLoopState.start = current ? current.start : null;
+    modalLoopState.end = current ? current.end : null;
     const overlay = document.getElementById('modalLoopOverlay');
     if (!overlay) return;
     overlay.classList.toggle('hidden', !enabled);
@@ -4105,8 +4185,8 @@ function setModalLoopStart() {
     if (!video) return showToast('請先等待影片載入');
     modalLoopState.start = video.currentTime;
     modalLoopState.end = null;
-    updateModalLoopDisplay();
-    showToast(`起點設定：${formatTime(modalLoopState.start)}`);
+    commitModalSegment();
+    showToast(`片段 ${modalLoopState.index + 1} 起點：${formatTime(modalLoopState.start)}`);
 }
 
 function setModalLoopEnd() {
@@ -4117,16 +4197,16 @@ function setModalLoopEnd() {
     if (endTime <= modalLoopState.start) return showToast('終點需晚於起點');
     modalLoopState.end = endTime;
     video.currentTime = modalLoopState.start;
-    updateModalLoopDisplay();
+    commitModalSegment();
     video.play().catch(() => {});
-    showToast(`開始重播：${formatTime(modalLoopState.start)} → ${formatTime(modalLoopState.end)}`);
+    showToast(`片段 ${modalLoopState.index + 1} 開始重播：${formatTime(modalLoopState.start)} → ${formatTime(modalLoopState.end)}`);
 }
 
 function resetModalLoop() {
     modalLoopState.start = null;
     modalLoopState.end = null;
-    updateModalLoopDisplay();
-    showToast('已取消重播區間');
+    commitModalSegment();
+    showToast(`已清除片段 ${modalLoopState.index + 1}`);
 }
 
 // Modal Player Logic
@@ -4251,6 +4331,9 @@ document.getElementById('closeModal').addEventListener('click', () => {
 document.getElementById('modalLoopStartBtn')?.addEventListener('click', setModalLoopStart);
 document.getElementById('modalLoopEndBtn')?.addEventListener('click', setModalLoopEnd);
 document.getElementById('modalLoopResetBtn')?.addEventListener('click', resetModalLoop);
+document.querySelectorAll('#modalLoopOverlay .loop-slot').forEach(button => {
+    button.addEventListener('click', () => selectModalLoopSlot(Number(button.dataset.slot)));
+});
 
 // ==========================================
 // JApp Auto Update Frontend Logic
@@ -5153,11 +5236,33 @@ function snapshotSyncPanes() {
         });
         if (!item.is_local) item.url = data.sourceUrl || item.url;
         if (!item.url && !item.file_path) { panes.push(null); continue; }
-        if (data.start !== null && data.start !== undefined) item.segmentStart = data.start;
-        if (data.end !== null && data.end !== undefined) item.segmentEnd = data.end;
+        writeReplaySegments(item, data.segments || [null, null, null], data.segIndex || 0);
+        const video = ensureActiveVideo(`sync-pane-${i}`);
+        if (video) {
+            item.volume = Math.round(Math.min(1, Math.max(0, video.volume)) * 100) / 100;
+            item.muted = Boolean(video.muted);
+        } else if (data.restoreVolume) {
+            item.volume = data.restoreVolume.volume;
+            item.muted = data.restoreVolume.muted;
+        }
         panes.push(item);
     }
-    return {count: paneCount, panes};
+    return {version: 2, count: paneCount, panes};
+}
+
+// Saved presets before 1.4.2 stored one segment per pane (segmentStart/segmentEnd).
+// Convert them to the three-slot form so nothing already saved is lost.
+function migrateSyncPresetState(state) {
+    if (!state || typeof state !== 'object' || !Array.isArray(state.panes)) return null;
+    const count = Math.min(9, Math.max(1, parseInt(state.count, 10) || state.panes.length || 1));
+    const panes = state.panes.slice(0, 9).map(item => {
+        if (!item || typeof item !== 'object') return null;
+        const copy = {...item};
+        const segments = readReplaySegments(copy);
+        writeReplaySegments(copy, segments.segments, segments.index);
+        return copy;
+    });
+    return {version: 2, count, panes};
 }
 
 function persistSyncPresets() {
@@ -5178,6 +5283,47 @@ function paintSyncPresetBar() {
             ? `「${syncPresetLabel(syncPresets.active)}」已儲存 ${saved.panes.filter(Boolean).length} 部／${saved.count} 欄`
             : `「${syncPresetLabel(syncPresets.active)}」尚未儲存`;
     }
+}
+
+// Presets from 1.4.2 remember each pane's volume and mute state; older presets have neither
+// and keep the player's default (muted).
+function restorePaneVolume(paneId, item) {
+    const volume = replayNumber(item && item.volume);
+    if (volume === null || typeof item.muted !== 'boolean') return;
+    const data = syncPanesData[paneId];
+    if (!data) return;
+    const wanted = {volume: Math.min(1, volume), muted: item.muted};
+    data.restoreVolume = wanted;
+    let ticks = 0;
+    let appliedAt = -1;
+    const timer = setInterval(() => {
+        ticks++;
+        const current = syncPanesData[paneId];
+        if (current !== data || ticks > 60) {
+            clearInterval(timer);
+            return;
+        }
+        const video = ensureActiveVideo(paneId);
+        if (!video || video.readyState < 1) return;
+        if (appliedAt < 0) appliedAt = ticks;
+        // Players set their own default mute shortly after start, so apply for about 3 seconds.
+        const wasPlaying = !video.paused;
+        video.volume = wanted.volume;
+        video.muted = wanted.muted;
+        if (wasPlaying && !wanted.muted) {
+            setTimeout(() => {
+                if (video.paused) {
+                    // WebView refused unmuted playback without a click: keep playing muted.
+                    video.muted = true;
+                    video.play().catch(() => {});
+                }
+            }, 300);
+        }
+        if (ticks - appliedAt >= 6) {
+            data.restoreVolume = null;
+            clearInterval(timer);
+        }
+    }, 500);
 }
 
 async function loadSyncState(state) {
@@ -5206,6 +5352,7 @@ async function loadSyncState(state) {
                 await addToSyncWatch(video, paneId);
                 const data = syncPanesData[paneId];
                 if (data && !item.is_local) data.sourceUrl = item.url;
+                if (data) restorePaneVolume(paneId, item);
             } catch (e) {
                 missing++;
                 const pane = document.getElementById(paneId);
@@ -5299,11 +5446,28 @@ async function initSyncPresets() {
             syncPresets = {
                 active: SYNC_PRESET_SLOTS.includes(saved.active) ? saved.active : 'default',
                 names: {A: 'A', B: 'B', C: 'C', ...(saved.names || {})},
-                slots: saved.slots && typeof saved.slots === 'object' ? saved.slots : {},
+                slots: {},
             };
+            let migrated = false;
+            if (saved.slots && typeof saved.slots === 'object') {
+                for (const slot of SYNC_PRESET_SLOTS) {
+                    const state = migrateSyncPresetState(saved.slots[slot]);
+                    if (!state) continue;
+                    if (saved.slots[slot].version !== 2) migrated = true;
+                    syncPresets.slots[slot] = state;
+                }
+            }
+            if (migrated) persistSyncPresets();
         }
     } catch (e) {}
     document.getElementById('syncPresetSaveBtn')?.addEventListener('click', saveSyncPreset);
+    const help = document.getElementById('syncPresetHelp');
+    const helpPop = document.getElementById('syncPresetHelpPop');
+    if (help && helpPop) {
+        help.addEventListener('click', (e) => { e.stopPropagation(); helpPop.classList.toggle('hidden'); });
+        helpPop.addEventListener('click', (e) => e.stopPropagation());
+        document.addEventListener('click', () => helpPop.classList.add('hidden'));
+    }
     bar.querySelectorAll('.preset-slot').forEach(btn => {
         let clickTimer = 0;
         btn.addEventListener('click', () => {

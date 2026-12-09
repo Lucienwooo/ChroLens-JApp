@@ -4744,6 +4744,10 @@ class Api:
                             self.data[idx]['segmentStart'] = existing_item['segmentStart']
                         if existing_item.get('segmentEnd') is not None:
                             self.data[idx]['segmentEnd'] = existing_item['segmentEnd']
+                        if existing_item.get('segments') is not None:
+                            self.data[idx]['segments'] = existing_item['segments']
+                        if existing_item.get('segmentIndex') is not None:
+                            self.data[idx]['segmentIndex'] = existing_item['segmentIndex']
                         if existing_item.get('customCategory'):
                             self.data[idx]['customCategory'] = existing_item['customCategory']
                         changed = True

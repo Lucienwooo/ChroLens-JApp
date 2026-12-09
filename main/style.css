@@ -1092,6 +1092,102 @@ iframe {
     align-items: center;
 }
 
+.loop-slot-group {
+    display: inline-flex;
+    gap: 2px;
+    margin-right: 2px;
+    padding: 1px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.loop-slot {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 3px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 8px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.6rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.loop-slot.has {
+    color: #e2e8f0;
+    border-color: rgba(56, 189, 248, 0.55);
+}
+
+.loop-slot.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #0f172a;
+}
+
+.modal-loop-buttons .loop-slot {
+    min-width: 22px;
+    height: 22px;
+    font-size: 0.75rem;
+}
+
+.preset-help-wrap {
+    position: relative;
+    display: inline-flex;
+}
+
+.preset-help {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 50%;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 0.75rem;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    cursor: pointer;
+}
+
+.preset-help:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.preset-help-pop {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: 300px;
+    padding: 10px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.97);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+    color: #e2e8f0;
+    font-size: 0.75rem;
+    line-height: 1.6;
+    text-align: left;
+    z-index: 3000;
+}
+
+.preset-help-pop b {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--accent);
+}
+
+.preset-help-pop.hidden {
+    display: none;
+}
+
 .loop-btn {
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.12);
