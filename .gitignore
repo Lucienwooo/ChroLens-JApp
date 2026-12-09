@@ -1,0 +1,28 @@
+# Personal data (never commit)
+Favorites.json
+Favorites.txt
+Favorites.json.*
+MetadataCache.json
+DownloadQueue.json
+DownloadSettings.json
+UiSettings.json
+History.json
+CustomCategories.json
+favorites_images/
+Downloads/
+Subtitles/
+AIModels/
+.backups/
+.tok/
+
+# Build output
+__pycache__/
+main/build/
+main/dist/
+main/dist_new/
+main/dist_update/
+*.zip
+
+# Local scratch
+_unused/
+fix_priority_queue.py

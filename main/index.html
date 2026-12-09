@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>JApp</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.2.2">
+    <link rel="stylesheet" href="style.css?v=1.4.0">
 </head>
-<body>
+<body tabindex="0">
     <div class="background-shape shape1"></div>
     <div class="background-shape shape2"></div>
     <div class="background-shape shape3"></div>
@@ -16,18 +16,21 @@
         <!-- Sidebar -->
         <aside class="sidebar glass">
             <nav class="sidebar-nav">
-                <a href="#" class="nav-item active" data-target="homeSection">1. 首頁</a>
-                <a href="#" class="nav-item" data-target="normalSection">2. 一般</a>
-                <a href="#" class="nav-item" data-target="uncensoredSection">3. 馬賽克破壞</a>
-                <a href="#" class="nav-item" data-target="fc2Section">4. FC2</a>
-                <a href="#" class="nav-item" data-target="favoritesSection">5. 我的最愛</a>
+                <a href="#" class="nav-item active" data-target="homeSection">首頁</a>
+                <a href="#" class="nav-item" data-target="normalSection">一般</a>
+                <a href="#" class="nav-item" data-target="uncensoredSection">無碼破解</a>
+                <a href="#" class="nav-item" data-target="fc2Section">FC2</a>
+                <a href="#" class="nav-item" data-target="aniSection">Ani</a>
+                <a href="#" class="nav-item" data-target="huangguoSection">黃果</a>
+                <a href="#" class="nav-item" data-target="favoritesSection">收藏</a>
             </nav>
 
             <div class="sidebar-bottom">
-                <a href="#" class="nav-item sync-item" data-target="syncWatch" style="margin-bottom: 10px;">
+                <a href="#" class="nav-item downloads-item" data-target="downloadsSection">下載</a>
+                <a href="#" class="nav-item sync-item" data-target="syncWatch">
                     <span class="sync-text">同步觀看</span>
                 </a>
-                <a href="#" id="toggleUiBtn" class="nav-item ui-item disabled-ui" style="margin-bottom: 10px;" title="純淨同步觀看模式 (僅在同步觀看分頁可用)">
+                <a href="#" id="toggleUiBtn" class="nav-item ui-item disabled-ui" title="純淨同步觀看模式 (僅在同步觀看分頁可用)">
                     <span class="ui-text">UI 切換</span>
                 </a>
                 <a href="#" class="nav-item settings-item" data-target="settings" style="justify-content: center;" title="設定">
@@ -45,6 +48,10 @@
                     <!-- Toolbar Row 1: Reload + Date Filters -->
                     <div class="home-toolbar" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 5px;">
                         <button id="homeLoadBtn" class="primary-btn" style="background:#0ea5e9; color:#fff; padding: 0.5rem 0.9rem;" title="重新載入最新影片">🔄 重載</button>
+                        <button id="homeFavoriteFilterBtn" type="button" class="primary-btn sm-btn" aria-pressed="false">依收藏篩選</button>
+                        <select id="homeFavoriteActressSelect" class="glass-select" aria-label="依收藏篩選的女優" style="max-width: 160px; min-width: 84px; padding: 0.38rem 1.4rem 0.38rem 0.55rem; font-size: 0.82rem; border-radius: 8px;">
+                            <option value="">全部</option>
+                        </select>
 
                         <div style="display: flex; gap: 6px; margin-left: auto; align-items: center; flex-wrap: wrap;">
                             <span style="color: #94a3b8; font-size: 0.82rem; font-weight: 600; white-space: nowrap;">📅 篩選日期:</span>
@@ -62,15 +69,16 @@
                         </div>
                     </div>
 
-                    <!-- Toolbar Row 2: Search Input -->
-                    <div style="display: flex; gap: 8px; margin-top: 10px; width: 100%;">
-                        <div style="flex: 1; position: relative; display: flex; align-items: center;">
+                    <!-- Toolbar Row 2: view-count ranking (left) + search (right) -->
+                    <div class="toolbar-row2">
+                        <div class="rank-group"></div>
+                        <div class="tab-search-box" style="position: relative; display: flex; align-items: center; gap: 4px;">
                             <span style="position: absolute; left: 12px; font-size: 1rem; color: #64748b; pointer-events: none;">🔍</span>
                             <input type="text" id="homeSearchInput"
                                 placeholder="搜尋番號或女優名稱（按 Enter 或點搜尋）..."
                                 style="width: 100%; padding: 0.6rem 1rem 0.6rem 2.5rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: white; border-radius: 10px; font-size: 0.9rem; outline: none; transition: border 0.2s;">
+                            <button id="homeSearchBtn" class="primary-btn" style="padding: 0.6rem 1.4rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
                         </div>
-                        <button id="homeSearchBtn" class="primary-btn" style="padding: 0.6rem 1.4rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
                     </div>
                 </header>
 
@@ -84,24 +92,46 @@
                 <main id="homeGrid" class="video-grid" style="margin-top: 14px;"></main>
 
                 <!-- Pagination -->
-                <div id="homePagination" style="margin-top: 1.5rem; display: flex; justify-content: center; align-items: center; gap: 10px; padding-bottom: 1.5rem; flex-wrap: wrap;">
+                <div id="homePagination" class="pagination-container">
                     <button id="homePrevPageBtn" class="primary-btn sm-btn" style="min-width: 80px;">◀ 上一頁</button>
                     <span id="homePageInfo" style="color: #cbd5e1; font-weight: 600; font-size: 0.9rem; padding: 0.4rem 1rem; background: rgba(255,255,255,0.05); border-radius: 8px;">第 1 頁 / 共 1 頁</span>
                     <button id="homeNextPageBtn" class="primary-btn sm-btn" style="min-width: 80px;">下一頁 ▶</button>
                 </div>
             </section>
 
-            <!-- Section 2: 我的最愛 -->
+            <!-- Section 2: 收藏 -->
             <section id="favoritesSection" class="content-section glass hidden-section">
-                <header>
-                    <div class="search-box" style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 5px;">
-                        <input type="text" id="searchInput" placeholder="搜尋番號或女優名稱..." style="flex: 1; min-width: 200px;">
+                <header style="text-align: left;">
+                    <!-- Row 1: Search -->
+                    <div style="display: flex; gap: 10px; align-items: center; margin-top: 5px; width: 100%;">
+                        <div style="flex: 1; position: relative; display: flex; align-items: center;">
+                            <span style="position: absolute; left: 12px; font-size: 1rem; color: #64748b; pointer-events: none;">🔍</span>
+                            <input type="text" id="searchInput" placeholder="搜尋番號或女優名稱..." style="width: 100%; padding: 0.6rem 1rem 0.6rem 2.5rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: white; border-radius: 10px; font-size: 0.9rem; outline: none; transition: border 0.2s;">
+                        </div>
+                    </div>
+                    <!-- Row 2: Actress + Type Filters + Sort -->
+                    <div style="display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap;">
                         <select id="actressFilter" class="glass-select" style="min-width: 150px;">
                             <option value="">👤 所有女優</option>
                         </select>
                         <select id="typeFilter" class="glass-select" style="min-width: 120px;">
                             <option value="">🏷️ 所有類型</option>
                         </select>
+                        <select id="sortOrderSelect" class="glass-select" style="min-width: 140px;" title="收藏排序方式">
+                            <option value="favorited_desc">收藏日-新到舊</option>
+                            <option value="favorited_asc">收藏日-舊到新</option>
+                            <option value="release_desc">配信日-新到舊</option>
+                            <option value="release_asc">配信日-舊到新</option>
+                            <option value="actress_asc">女優名稱A-Z</option>
+                            <option value="actress_desc">女優名稱Z-A</option>
+                        </select>
+                        <button id="btnSortActress" class="glass-btn sm-btn" style="display: none !important; padding: 0.42rem 0.8rem; font-size: 0.82rem; border-radius: 8px; font-weight: 600; cursor: pointer; align-items: center; gap: 4px; background: rgba(255,255,255,0.06); border: 1px solid var(--glass-border); color: #cbd5e1; transition: all 0.2s;" title="切換女優名稱排序">依女優排序</button>
+                        <button id="btnUpgradeUncensored" class="primary-btn sm-btn" style="margin-left: auto; background: linear-gradient(135deg, #ec4899, #8b5cf6); color: white; padding: 0.42rem 0.9rem; font-size: 0.82rem; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; box-shadow: 0 2px 8px rgba(236,72,153,0.3); transition: all 0.2s;" title="偵測收藏中是否有無碼破解版，並自動替換為無碼破解版">偵測無碼破解版</button>
+                    </div>
+                    <!-- Row 3: Custom Categories -->
+                    <div id="customCategoryBar" style="display: flex; gap: 6px; align-items: center; margin-top: 8px; flex-wrap: wrap;">
+                        <!-- Buttons rendered dynamically by JS -->
+                        <button id="addCategoryBtn" class="cat-btn cat-add-btn" title="新增自訂分類">+</button>
                     </div>
                 </header>
 
@@ -115,11 +145,35 @@
                 </main>
             </section>
 
+            <section id="downloadsSection" class="content-section glass hidden-section">
+                <header class="downloads-header">
+                    <div>
+                        <p>選擇可用畫質並檢視下載進度</p>
+                    </div>
+                    <div class="downloads-header-actions">
+                        <label class="download-setting" title="同時進行的影片下載數，其餘排隊等候">同時下載
+                            <select id="downloadConcurrentSelect" class="glass-select">
+                                <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                                <option value="4">4</option><option value="6">6</option><option value="8">8</option>
+                            </select>
+                        </label>
+                        <label class="download-setting" title="所有下載共用的速度上限，0 為不限速">限速 MB/s
+                            <input id="downloadRateInput" type="number" min="0" max="10000" step="0.5" value="0">
+                        </label>
+                        <span id="downloadSummary" class="download-summary">0 個項目</span>
+                        <button id="openDownloadFolderBtn" class="glass-btn sm-btn" title="開啟下載資料夾">開啟資料夾</button>
+                    </div>
+                </header>
+                <div id="downloadQueue" class="download-queue">
+                    <div class="download-empty">目前沒有下載項目</div>
+                </div>
+            </section>
+
             <!-- Section 3: 同步觀看 -->
             <section id="syncWatch" class="content-section glass hidden-section p-0">
                 <div class="sync-layout">
                     <div class="sync-header-toolbar" style="padding: 10px 15px; background: rgba(0,0,0,0.25); border-bottom: 1px solid var(--glass-border); display: flex; align-items: center; justify-content: space-between; gap: 15px; border-top-left-radius: 20px; border-top-right-radius: 20px;">
-                        <span style="font-weight: 800; font-size: 0.9rem; color: #fff; display: flex; align-items: center; gap: 6px;">📺 同步欄位設定:</span>
+                        <span style="font-weight: 800; font-size: 0.9rem; color: #fff; display: flex; align-items: center; gap: 6px;">同步欄位設定:</span>
                         <div class="grid-selector-group" style="display: flex; gap: 6px;">
                             <button class="grid-sel-btn" data-slots="1">1</button>
                             <button class="grid-sel-btn" data-slots="2">2</button>
@@ -131,11 +185,22 @@
                             <button class="grid-sel-btn" data-slots="8">8</button>
                             <button class="grid-sel-btn" data-slots="9">9</button>
                         </div>
-                        <span id="activePaneIndicator" style="font-size: 0.8rem; font-weight: 700; color: var(--accent); opacity: 0.9;">🎯 點選視窗可用快捷鍵控制</span>
+                        <span id="activePaneIndicator" style="font-size: 0.8rem; font-weight: 700; color: var(--accent); opacity: 0.9;">點選視窗可用快捷鍵控制</span>
                     </div>
                     
-                    <div id="syncGrid" class="sync-grid grid-2x2" style="padding: 10px; flex-grow: 1;">
-                        <!-- Slots are rendered dynamically by JavaScript based on choice -->
+                    <div id="syncGridWrapper" style="flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; width: 100%; height: 100%; min-height: 0; padding: 6px; box-sizing: border-box;">
+                        <div id="syncGrid" class="sync-grid grid-2x2" style="width: 100%; height: 100%;">
+                            <!-- Slots are rendered dynamically by JavaScript based on choice -->
+                        </div>
+                    </div>
+                    <div id="syncPresetBar" class="sync-preset-bar">
+                        <button id="syncPresetSaveBtn" type="button" class="preset-save-btn" title="把目前的欄位數量與影片存到選取中的組合">儲存組合</button>
+                        <span class="preset-sep"></span>
+                        <button type="button" class="preset-slot" data-slot="default">預設</button>
+                        <button type="button" class="preset-slot" data-slot="A" title="雙擊或右鍵可改名">A</button>
+                        <button type="button" class="preset-slot" data-slot="B" title="雙擊或右鍵可改名">B</button>
+                        <button type="button" class="preset-slot" data-slot="C" title="雙擊或右鍵可改名">C</button>
+                        <span id="syncPresetHint" class="preset-hint"></span>
                     </div>
                 </div>
             </section>
@@ -146,6 +211,10 @@
                     <!-- Toolbar Row 1: Reload + Date Filters -->
                     <div class="home-toolbar" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 5px;">
                         <button id="normalLoadBtn" class="primary-btn" style="background:#0ea5e9; color:#fff; padding: 0.5rem 0.9rem;" title="重新載入最新影片">🔄 重載</button>
+                        <button id="normalFavoriteFilterBtn" type="button" class="primary-btn sm-btn" aria-pressed="false">依收藏篩選</button>
+                        <select id="normalFavoriteActressSelect" class="glass-select" aria-label="依收藏篩選的女優" style="max-width: 160px; min-width: 84px; padding: 0.38rem 1.4rem 0.38rem 0.55rem; font-size: 0.82rem; border-radius: 8px;">
+                            <option value="">全部</option>
+                        </select>
 
                         <div style="display: flex; gap: 6px; margin-left: auto; align-items: center; flex-wrap: wrap;">
                             <span style="color: #94a3b8; font-size: 0.82rem; font-weight: 600; white-space: nowrap;">📅 篩選日期:</span>
@@ -163,15 +232,16 @@
                         </div>
                     </div>
 
-                    <!-- Toolbar Row 2: Search Input -->
-                    <div style="display: flex; gap: 8px; margin-top: 10px; width: 100%;">
-                        <div style="flex: 1; position: relative; display: flex; align-items: center;">
+                    <!-- Toolbar Row 2: view-count ranking (left) + search (right) -->
+                    <div class="toolbar-row2">
+                        <div class="rank-group"></div>
+                        <div class="tab-search-box" style="position: relative; display: flex; align-items: center; gap: 4px;">
                             <span style="position: absolute; left: 12px; font-size: 1rem; color: #64748b; pointer-events: none;">🔍</span>
                             <input type="text" id="normalSearchInput"
                                 placeholder="搜尋番號或女優名稱（按 Enter 或點搜尋）..."
                                 style="width: 100%; padding: 0.6rem 1rem 0.6rem 2.5rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: white; border-radius: 10px; font-size: 0.9rem; outline: none; transition: border 0.2s;">
+                            <button id="normalSearchBtn" class="primary-btn" style="padding: 0.6rem 1.4rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
                         </div>
-                        <button id="normalSearchBtn" class="primary-btn" style="padding: 0.6rem 1.4rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
                     </div>
                 </header>
 
@@ -185,19 +255,23 @@
                 <main id="normalGrid" class="video-grid" style="margin-top: 14px;"></main>
 
                 <!-- Pagination -->
-                <div id="normalPagination" style="margin-top: 1.5rem; display: flex; justify-content: center; align-items: center; gap: 10px; padding-bottom: 1.5rem; flex-wrap: wrap;">
+                <div id="normalPagination" class="pagination-container">
                     <button id="normalPrevPageBtn" class="primary-btn sm-btn" style="min-width: 80px;">◀ 上一頁</button>
                     <span id="normalPageInfo" style="color: #cbd5e1; font-weight: 600; font-size: 0.9rem; padding: 0.4rem 1rem; background: rgba(255,255,255,0.05); border-radius: 8px;">第 1 頁 / 共 1 頁</span>
                     <button id="normalNextPageBtn" class="primary-btn sm-btn" style="min-width: 80px;">下一頁 ▶</button>
                 </div>
             </section>
 
-            <!-- Section 5: 馬賽克破壞 -->
+            <!-- Section 5: 歐美無碼 (Jav.guru) -->
             <section id="uncensoredSection" class="content-section glass hidden-section">
                 <header>
                     <!-- Toolbar Row 1: Reload + Date Filters -->
                     <div class="home-toolbar" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 5px;">
                         <button id="uncensoredLoadBtn" class="primary-btn" style="background:#0ea5e9; color:#fff; padding: 0.5rem 0.9rem;" title="重新載入最新影片">🔄 重載</button>
+                        <button id="uncensoredFavoriteFilterBtn" type="button" class="primary-btn sm-btn" aria-pressed="false">依收藏篩選</button>
+                        <select id="uncensoredFavoriteActressSelect" class="glass-select" aria-label="依收藏篩選的女優" style="max-width: 160px; min-width: 84px; padding: 0.38rem 1.4rem 0.38rem 0.55rem; font-size: 0.82rem; border-radius: 8px;">
+                            <option value="">全部</option>
+                        </select>
 
                         <div style="display: flex; gap: 6px; margin-left: auto; align-items: center; flex-wrap: wrap;">
                             <span style="color: #94a3b8; font-size: 0.82rem; font-weight: 600; white-space: nowrap;">📅 篩選日期:</span>
@@ -215,15 +289,16 @@
                         </div>
                     </div>
 
-                    <!-- Toolbar Row 2: Search Input -->
-                    <div style="display: flex; gap: 8px; margin-top: 10px; width: 100%;">
-                        <div style="flex: 1; position: relative; display: flex; align-items: center;">
+                    <!-- Toolbar Row 2: view-count ranking (left) + search (right) -->
+                    <div class="toolbar-row2">
+                        <div class="rank-group"></div>
+                        <div class="tab-search-box" style="position: relative; display: flex; align-items: center; gap: 4px;">
                             <span style="position: absolute; left: 12px; font-size: 1rem; color: #64748b; pointer-events: none;">🔍</span>
                             <input type="text" id="uncensoredSearchInput"
                                 placeholder="搜尋番號或女優名稱（按 Enter 或點搜尋）..."
                                 style="width: 100%; padding: 0.6rem 1rem 0.6rem 2.5rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: white; border-radius: 10px; font-size: 0.9rem; outline: none; transition: border 0.2s;">
+                            <button id="uncensoredSearchBtn" class="primary-btn" style="padding: 0.6rem 1.4rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
                         </div>
-                        <button id="uncensoredSearchBtn" class="primary-btn" style="padding: 0.6rem 1.4rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
                     </div>
                 </header>
 
@@ -237,7 +312,7 @@
                 <main id="uncensoredGrid" class="video-grid" style="margin-top: 14px;"></main>
 
                 <!-- Pagination -->
-                <div id="uncensoredPagination" style="margin-top: 1.5rem; display: flex; justify-content: center; align-items: center; gap: 10px; padding-bottom: 1.5rem; flex-wrap: wrap;">
+                <div id="uncensoredPagination" class="pagination-container">
                     <button id="uncensoredPrevPageBtn" class="primary-btn sm-btn" style="min-width: 80px;">◀ 上一頁</button>
                     <span id="uncensoredPageInfo" style="color: #cbd5e1; font-weight: 600; font-size: 0.9rem; padding: 0.4rem 1rem; background: rgba(255,255,255,0.05); border-radius: 8px;">第 1 頁 / 共 1 頁</span>
                     <button id="uncensoredNextPageBtn" class="primary-btn sm-btn" style="min-width: 80px;">下一頁 ▶</button>
@@ -250,6 +325,10 @@
                     <!-- Toolbar Row 1: Reload + Date Filters -->
                     <div class="home-toolbar" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 5px;">
                         <button id="fc2LoadBtn" class="primary-btn" style="background:#0ea5e9; color:#fff; padding: 0.5rem 0.9rem;" title="重新載入最新影片">🔄 重載</button>
+                        <button id="fc2FavoriteFilterBtn" type="button" class="primary-btn sm-btn" aria-pressed="false">依收藏篩選</button>
+                        <select id="fc2FavoriteActressSelect" class="glass-select" aria-label="依收藏篩選的女優" style="max-width: 160px; min-width: 84px; padding: 0.38rem 1.4rem 0.38rem 0.55rem; font-size: 0.82rem; border-radius: 8px;">
+                            <option value="">全部</option>
+                        </select>
 
                         <div style="display: flex; gap: 6px; margin-left: auto; align-items: center; flex-wrap: wrap;">
                             <span style="color: #94a3b8; font-size: 0.82rem; font-weight: 600; white-space: nowrap;">📅 篩選日期:</span>
@@ -267,15 +346,16 @@
                         </div>
                     </div>
 
-                    <!-- Toolbar Row 2: Search Input -->
-                    <div style="display: flex; gap: 8px; margin-top: 10px; width: 100%;">
-                        <div style="flex: 1; position: relative; display: flex; align-items: center;">
+                    <!-- Toolbar Row 2: view-count ranking (left) + search (right) -->
+                    <div class="toolbar-row2">
+                        <div class="rank-group"></div>
+                        <div class="tab-search-box" style="position: relative; display: flex; align-items: center; gap: 4px;">
                             <span style="position: absolute; left: 12px; font-size: 1rem; color: #64748b; pointer-events: none;">🔍</span>
                             <input type="text" id="fc2SearchInput"
                                 placeholder="搜尋番號或女優名稱（按 Enter 或點搜尋）..."
                                 style="width: 100%; padding: 0.6rem 1rem 0.6rem 2.5rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: white; border-radius: 10px; font-size: 0.9rem; outline: none; transition: border 0.2s;">
+                            <button id="fc2SearchBtn" class="primary-btn" style="padding: 0.6rem 1.4rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
                         </div>
-                        <button id="fc2SearchBtn" class="primary-btn" style="padding: 0.6rem 1.4rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
                     </div>
                 </header>
 
@@ -289,10 +369,60 @@
                 <main id="fc2Grid" class="video-grid" style="margin-top: 14px;"></main>
 
                 <!-- Pagination -->
-                <div id="fc2Pagination" style="margin-top: 1.5rem; display: flex; justify-content: center; align-items: center; gap: 10px; padding-bottom: 1.5rem; flex-wrap: wrap;">
+                <div id="fc2Pagination" class="pagination-container">
                     <button id="fc2PrevPageBtn" class="primary-btn sm-btn" style="min-width: 80px;">◀ 上一頁</button>
                     <span id="fc2PageInfo" style="color: #cbd5e1; font-weight: 600; font-size: 0.9rem; padding: 0.4rem 1rem; background: rgba(255,255,255,0.05); border-radius: 8px;">第 1 頁 / 共 1 頁</span>
                     <button id="fc2NextPageBtn" class="primary-btn sm-btn" style="min-width: 80px;">下一頁 ▶</button>
+                </div>
+            </section>
+
+            <!-- Ani -->
+            <section id="aniSection" class="content-section glass hidden-section">
+                <header>
+                    <div class="tab-toolbar">
+                        <button id="aniLoadBtn" class="primary-btn sm-btn" title="重新載入">重載</button>
+                        <select id="aniListingSelect" class="glass-select" aria-label="Ani分類"></select>
+                        <div class="rank-group"></div>
+                        <div class="tab-search">
+                            <input type="text" id="aniSearchInput" placeholder="搜尋 Hanime1 片名（Enter）">
+                            <button id="aniSearchBtn" class="primary-btn sm-btn">搜尋</button>
+                        </div>
+                    </div>
+                </header>
+                <div id="aniLoadingText" class="tab-loading" style="display: none;">
+                    <div class="loading-spinner"></div>
+                    正在載入...
+                </div>
+                <main id="aniGrid" class="video-grid"></main>
+                <div id="aniPagination" class="pagination-container">
+                    <button id="aniPrevPageBtn" class="primary-btn sm-btn">上一頁</button>
+                    <span id="aniPageInfo" class="page-info">第 1 頁 / 共 1 頁</span>
+                    <button id="aniNextPageBtn" class="primary-btn sm-btn">下一頁</button>
+                </div>
+            </section>
+
+            <!-- 黃果 -->
+            <section id="huangguoSection" class="content-section glass hidden-section">
+                <header>
+                    <div class="tab-toolbar">
+                        <button id="huangguoLoadBtn" class="primary-btn sm-btn" title="重新載入">重載</button>
+                        <select id="huangguoListingSelect" class="glass-select" aria-label="黃果分類"></select>
+                        <div class="rank-group"></div>
+                        <div class="tab-search">
+                            <input type="text" id="huangguoSearchInput" placeholder="搜尋黃果短劇名稱（Enter）">
+                            <button id="huangguoSearchBtn" class="primary-btn sm-btn">搜尋</button>
+                        </div>
+                    </div>
+                </header>
+                <div id="huangguoLoadingText" class="tab-loading" style="display: none;">
+                    <div class="loading-spinner"></div>
+                    正在載入...
+                </div>
+                <main id="huangguoGrid" class="video-grid"></main>
+                <div id="huangguoPagination" class="pagination-container">
+                    <button id="huangguoPrevPageBtn" class="primary-btn sm-btn">上一頁</button>
+                    <span id="huangguoPageInfo" class="page-info">第 1 頁 / 共 1 頁</span>
+                    <button id="huangguoNextPageBtn" class="primary-btn sm-btn">下一頁</button>
                 </div>
             </section>
 
@@ -318,6 +448,20 @@
                             </div>
                         </div>
                         <p id="hotkeySaveMsg" class="success-msg hidden" style="margin-top: 15px;">✅ 快捷鍵已成功儲存並生效！</p>
+                    </div>
+
+                    <div class="setting-group">
+                        <h3>AI 字幕</h3>
+                        <p class="setting-desc">只為收藏的影片在背景生成字幕（本機辨識日語並翻譯繁中），取消收藏時自動刪除字幕檔。依加入收藏的時間由新到舊依序生成，JApp 開著就會在背景逐一補完；想先看的影片可在卡片右鍵選「生成 AI 字幕」插隊。首次使用會下載約 330 MB 的模型，並需要系統已安裝 ffmpeg。</p>
+                        <label class="setting-check"><input type="checkbox" id="subtitleEnabledToggle"> 啟用 AI 字幕</label>
+                        <label class="setting-check"><input type="checkbox" id="subtitleChineseToggle"> 產生繁體中文翻譯</label>
+                        <p id="subtitleStatusText" class="setting-desc" style="margin-top: 8px;">尚未取得狀態</p>
+                    </div>
+
+                    <div class="setting-group favorites-file-setting">
+                        <h3>收藏清單</h3>
+                        <p class="setting-desc">開啟程式資料夾中的 Favorites.txt。</p>
+                        <button id="openFavoritesTxtBtn" class="glass-btn sm-btn">開啟收藏清單</button>
                     </div>
 
                     <!-- JApp Auto Update Group -->
@@ -366,9 +510,32 @@
     <!-- Video Player Modal -->
     <div id="playerModal" class="modal-overlay hidden">
         <div class="modal-glass">
-            <button id="closeModal" class="close-btn">&times;</button>
+            <div class="modal-header-controls" style="display: flex; justify-content: flex-start; align-items: center; gap: 10px; margin-bottom: 8px; position: relative; width: 100%;">
+                <label style="color: #cbd5e1; font-size: 0.85rem; font-weight: 600; display: flex; align-items: center; gap: 6px; user-select: none;">
+                    ⚡ 播放速度: 
+                    <select id="playerSpeedSelect" class="glass-select" style="padding: 0.25rem 1.6rem 0.25rem 0.4rem; font-size: 0.8rem; border-radius: 6px; min-width: 70px; background: rgba(0,0,0,0.5); color: #fff; border: 1px solid rgba(255,255,255,0.15); cursor: pointer; outline: none;">
+                        <option value="0.5">0.5x</option>
+                        <option value="0.75">0.75x</option>
+                        <option value="1.0" selected>1.0x</option>
+                        <option value="1.25">1.25x</option>
+                        <option value="1.5">1.5x</option>
+                        <option value="2.0">2.0x</option>
+                        <option value="3.0">3.0x</option>
+                    </select>
+                </label>
+                <button id="closeModal" class="close-btn" style="position: absolute; right: 0; top: 50%; transform: translateY(-50%); background: none; border: none; color: #94a3b8; font-size: 1.5rem; cursor: pointer; transition: color 0.2s;">&times;</button>
+            </div>
             <div class="iframe-container">
                 <iframe id="videoPlayer" src="" frameborder="0" allowfullscreen></iframe>
+                <div id="modalLoopOverlay" class="modal-loop-overlay hidden">
+                    <div class="modal-loop-buttons">
+                        <button id="modalLoopStartBtn" class="loop-btn">起點</button>
+                        <button id="modalLoopEndBtn" class="loop-btn">終點</button>
+                        <button id="modalLoopResetBtn" class="loop-btn" title="取消重播區間">重設</button>
+                    </div>
+                    <span id="modalLoopTime" class="loop-time-display">未設定</span>
+                    <span id="modalLoopCode" class="sync-code-badge"></span>
+                </div>
             </div>
         </div>
     </div>
@@ -376,17 +543,39 @@
     <!-- Custom Context Menu for Video Cards -->
     <div id="customContextMenu" class="context-menu hidden">
         <div class="menu-item" id="menuSyncWatch">📺 新增至同步觀看</div>
-        <div class="menu-item" id="menuRemoveFav">❌ 取消我的最愛</div>
+        <div class="menu-item" id="menuDownloadVideo">⬇ 下載</div>
+        <div class="menu-item" id="menuGenerateSubtitle">生成 AI 字幕</div>
+        <div class="menu-item" id="menuSearchActress" style="color: #fbbf24; display: none;">🔍 搜尋女優</div>
+        <div class="menu-item" id="menuRemoveFav">❌ 取消收藏</div>
+        <div class="menu-item menu-item-submenu" id="menuAddToCategory">
+            📂 新增至...
+            <span class="submenu-arrow">▶</span>
+            <div class="submenu" id="categorySubmenu"></div>
+        </div>
         <div class="menu-item" id="menuPlayMissavNormal" style="color: #60a5fa;">🦊 觀看 MissAV 一般版</div>
         <div class="menu-item" id="menuPlayMissavLeaked" style="color: #f472b6;">🌶️ 觀看 MissAV 無碼破解</div>
+    </div>
+
+    <!-- Custom Context Menu for Sync Panes -->
+    <div id="syncPaneContextMenu" class="context-menu hidden">
+        <div class="menu-item" id="menuSyncAddFav" style="color: #f472b6;">+ 加入收藏</div>
+        <div class="menu-item" id="menuSyncRemoveFav">X 取消收藏</div>
+        <div class="menu-item" id="menuSyncSearchActress" style="color: #fbbf24; display: none;">🔍 搜尋女優</div>
+        <div class="menu-item" id="menuSyncReload">重新載入</div>
+        <div class="menu-item menu-item-submenu" id="menuSyncAddToCategory">
+            新增至...
+            <span class="submenu-arrow">▶</span>
+            <div class="submenu" id="categorySyncSubmenu"></div>
+        </div>
+        <div class="menu-item" id="menuSyncCancel" style="border-top: 1px solid rgba(255,255,255,0.1); color: #94a3b8;">✖ 取消</div>
     </div>
 
     <!-- Toast Notification -->
     <div id="toast" class="toast hidden">已加入同步觀看</div>
 
     <!-- Floating Restore UI Button for Stealth Mode -->
-    <button id="restoreUiBtn" class="glass hidden" style="position: fixed; bottom: 15px; left: 15px; z-index: 9999; padding: 6px 12px; border-radius: 8px; font-size: 0.8rem; font-weight: 600; color: #4ade80; background: rgba(0,0,0,0.6); border: 1px solid rgba(74, 222, 128, 0.4); cursor: pointer; backdrop-filter: blur(10px); transition: all 0.2s; box-shadow: 0 4px 15px rgba(0,0,0,0.5);">🖥️ 顯示 UI (Esc)</button>
+    <button id="restoreUiBtn" class="stealth-restore-btn hidden" title="按 Esc 鍵或點擊此處可恢復完整介面">🖥️ 顯示 UI (Esc)</button>
 
-    <script src="script.js?v=1.2.2"></script>
+    <script src="script.js?v=1.4.0"></script>
 </body>
 </html>

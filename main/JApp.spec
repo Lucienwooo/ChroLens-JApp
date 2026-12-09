@@ -1,19 +1,30 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+
+yt_dlp_hiddenimports = collect_submodules('yt_dlp')
+yt_dlp_datas = collect_data_files('yt_dlp')
+# Local AI subtitle translation (models are downloaded at runtime into AIModels/).
+subtitle_datas = collect_data_files('opencc')
+subtitle_binaries = collect_dynamic_libs('ctranslate2') + collect_dynamic_libs('sentencepiece')
+subtitle_hiddenimports = ['ctranslate2', 'sentencepiece', 'opencc']
 
 a = Analysis(
     ['japp.py'],
     pathex=[],
-    binaries=[],
+    binaries=subtitle_binaries,
     datas=[
         ('index.html', '.'),
         ('style.css', '.'),
-        ('script.js', '.')
+        ('script.js', '.'),
+        ('../THIRD_PARTY_NOTICES.md', '.'),
+        *yt_dlp_datas,
+        *subtitle_datas,
     ],
-    hiddenimports=[],
+    hiddenimports=yt_dlp_hiddenimports + subtitle_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['torch', 'transformers', 'tensorflow', 'scipy', 'pandas', 'matplotlib', 'sklearn', 'IPython', 'jupyter', 'notebook', 'PyQt5', 'PyQt6', 'PySide6', 'tkinter.test'],
     noarchive=False,
     optimize=0,
 )
