@@ -12,7 +12,7 @@ PLAYER_VOLUME_JS = r"""
     window.__jappVolume = true;
 
     const css = `
-.plyr [data-plyr="volume"], .plyr .plyr__volume input { display: none !important; }
+.plyr [data-plyr="volume"], .plyr .plyr__volume input:not(.jv-range) { display: none !important; }
 .plyr .plyr__volume { min-width: 0 !important; width: auto !important; max-width: none !important; }
 video::-webkit-media-controls-volume-slider,
 video::-webkit-media-controls-volume-control-container,
@@ -26,6 +26,9 @@ video.jv-native::-webkit-media-controls-mute-button { display: none !important; 
 .jv-vol:hover .jv-vol-pop, .jv-vol.jv-open .jv-vol-pop, .jv-vol:focus-within .jv-vol-pop { display: flex; }
 .jv-range { writing-mode: vertical-lr; direction: rtl; width: 18px; height: 110px; margin: 0;
   accent-color: #38bdf8; cursor: pointer; background: transparent; }
+.plyr input.jv-range { -webkit-appearance: auto !important; appearance: auto !important; writing-mode: vertical-lr !important;
+  direction: rtl !important; width: 18px !important; min-width: 18px !important; height: 110px !important;
+  padding: 0 !important; border: 0 !important; border-radius: 0 !important; color: inherit !important; }
 .jv-val { color: #e2e8f0; font: 600 11px/1 system-ui, sans-serif; min-width: 24px; text-align: center; }
 .jv-native-wrap { position: fixed; right: 14px; bottom: 58px; z-index: 2147483000; transition: opacity 0.2s; }
 .jv-native-wrap.jv-idle { opacity: 0; pointer-events: none; }
@@ -74,11 +77,13 @@ video.jv-native::-webkit-media-controls-mute-button { display: none !important; 
         const mute = container.querySelector('.plyr__controls [data-plyr="mute"]');
         if (!mute) return false;
         if (mute.parentElement && mute.parentElement.classList.contains('jv-vol')) return true;
+        if (video.__jvPop) video.removeEventListener('volumechange', video.__jvPop.sync);
         const holder = document.createElement('div');
         holder.className = 'jv-vol';
         mute.parentElement.insertBefore(holder, mute);
         holder.appendChild(mute);
-        holder.appendChild(makePopup(video).pop);
+        video.__jvPop = makePopup(video);
+        holder.appendChild(video.__jvPop.pop);
         return true;
     }
 
@@ -116,23 +121,40 @@ video.jv-native::-webkit-media-controls-mute-button { display: none !important; 
         video.addEventListener('play', wake);
         wake();
         // Native video fullscreen would hide the speaker: fullscreen the page instead.
-        document.addEventListener('fullscreenchange', () => {
+        const onFullscreen = () => {
             if (document.fullscreenElement === video) {
                 document.exitFullscreen().then(() => document.documentElement.requestFullscreen()).catch(() => {});
             }
-        });
-        return true;
+        };
+        document.addEventListener('fullscreenchange', onFullscreen);
+        // Undo everything if a Plyr player later takes over this video.
+        return () => {
+            clearTimeout(timer);
+            ['mousemove', 'touchstart', 'keydown'].forEach(name => document.removeEventListener(name, wake, true));
+            video.removeEventListener('pause', wake);
+            video.removeEventListener('play', wake);
+            video.removeEventListener('volumechange', paint);
+            video.removeEventListener('volumechange', popup.sync);
+            document.removeEventListener('fullscreenchange', onFullscreen);
+            video.classList.remove('jv-native');
+            wrap.remove();
+        };
     }
 
     function scan() {
         addStyle();
         document.querySelectorAll('video').forEach(video => {
-            if (video.__jv) return;
             const container = video.closest('.plyr');
             if (container) {
-                if (attachPlyr(video, container)) video.__jv = true;
-            } else if (video.controls && !video.closest('.card-img-wrapper')) {
-                video.__jv = attachNative(video);
+                // Plyr is created after the page loads (HLS pages wait for the manifest), so a
+                // video first seen with native controls may be wrapped later: switch it over.
+                if (video.__jvNative) {
+                    video.__jvNative();
+                    video.__jvNative = null;
+                }
+                attachPlyr(video, container);
+            } else if (!video.__jvNative && video.controls && !video.closest('.card-img-wrapper')) {
+                video.__jvNative = attachNative(video);
             }
         });
     }

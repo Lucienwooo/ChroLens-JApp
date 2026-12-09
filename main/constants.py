@@ -1,7 +1,7 @@
 import os
 import threading
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 PROXY_PORT_DEFAULT = 32569
 
 # Cache settings
