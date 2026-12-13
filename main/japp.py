@@ -34,6 +34,7 @@ from scrapers.media_sites import ROOTS as PUBLIC_MEDIA_SITES, identify as identi
 from scrapers.media_sites import page_id as media_page_id, resolve_media, search_site
 from scrapers.media_sites import LISTINGS as MEDIA_LISTINGS, list_site as list_media_site, fetch_cover as fetch_media_cover
 from subtitles import SubtitleManager
+from download_library import DownloadLibrary, parse_filename
 
 SUBTITLE_LABELS = {'zh-TW': '繁中 (AI)', 'ja': '日文 (AI)'}
 
@@ -400,6 +401,24 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
 
             if parsed_path.path == '/local_video':
                 self._serve_local_video(qs.get('token', [''])[0])
+                return
+
+            if parsed_path.path in ('/download_thumb', '/download_media'):
+                library = getattr(GLOBAL_API, 'download_library', None)
+                key = qs.get('id', [''])[0]
+                if parsed_path.path == '/download_thumb':
+                    target = library.thumbnail(key) if library else None
+                    content_type = 'image/jpeg'
+                else:
+                    target = library.path_for(key) if library else None
+                    content_type = mimetypes.guess_type(target or '')[0] or 'video/mp4'
+                if not target:
+                    self.send_error(404)
+                    return
+                try:
+                    serve_preview_file(self, target, content_type)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
                 return
             
             
@@ -2026,6 +2045,13 @@ def fetch_metadata_info(ccode, api_instance=None, priority=0, only_cache=False):
         AVWIKI_CACHE[key] = fixed
     return fixed
 
+# Results of detect_uncensored_leaked: code -> (checked_at, result or None).
+LEAKED_PROBE_CACHE = {}
+LEAKED_PROBE_LOCK = threading.Lock()
+LEAKED_HIT_TTL = 24 * 3600
+LEAKED_MISS_TTL = 30 * 60
+
+
 class Api:
     def __init__(self):
         self.data = []
@@ -2034,6 +2060,7 @@ class Api:
         self.local_video_tokens = {}
         self.data_path = os.path.join(get_data_path(), 'Favorites.json')
         self.download_manager = DownloadManager(get_data_path(), media_proxy=lambda source: register_media(source, proxy_port))
+        self.download_library = DownloadLibrary(self.download_manager.download_dir)
         self.subtitle_manager = SubtitleManager(get_data_path(), self._resolve_subtitle_stream)
         self.img_cache_dir = os.path.join(os.path.dirname(self.data_path), 'favorites_images')
         self.history_path = os.path.join(get_data_path(), 'History.json')
@@ -2321,6 +2348,68 @@ class Api:
 
     def get_downloads(self):
         return self.download_manager.get_downloads()
+
+    def get_download_library(self):
+        """Download jobs plus every video file in the download folder, as card rows."""
+        jobs = self.download_manager.get_downloads()
+        files = self.download_library.scan()
+        favorites = {}
+        for item in self.data or []:
+            key = clean_code(item.get('code') or item.get('raw') or '').upper()
+            if key and key not in favorites:
+                favorites[key] = item
+        base = f'http://127.0.0.1:{proxy_port}'
+
+        def enrich(row, code, file_path):
+            favorite = favorites.get(code, {}) if code else {}
+            cached = AVWIKI_CACHE.get(code.lower(), {}) if code else {}
+            parsed = parse_filename(file_path) if file_path else {}
+            row['code'] = code or parsed.get('code') or row.get('code') or ''
+            actress = (row.get('actress') or favorite.get('actress') or cached.get('actress') or parsed.get('actress') or '')
+            row['actress'] = clean_actress_value(actress) or ''
+            row['title'] = row.get('title') or favorite.get('title') or cached.get('title') or parsed.get('title') or row['code']
+            row['japanese_title'] = favorite.get('japanese_title') or cached.get('japanese_title') or ''
+            row['upload_date'] = (row.get('release_date') or favorite.get('upload_date') or cached.get('date')
+                                  or parsed.get('date') or '')
+            row['type'] = favorite.get('type') or ''
+            cover = favorite.get('img') or cached.get('cover') or ''
+            if file_path:
+                key = self.download_library.register(file_path)
+                row['file_id'] = key
+                row['img'] = f'{base}/download_thumb?id={key}'
+                row['preview'] = f'{base}/download_media?id={key}#t=60'
+            else:
+                row['img'] = cover
+                row['preview'] = ''
+            return row
+
+        rows, claimed = [], set()
+        for job in jobs:
+            path = job.get('file_path') or ''
+            exists = bool(job.get('file_exists'))
+            if exists:
+                claimed.add(os.path.normcase(os.path.realpath(path)))
+            row = dict(job)
+            row['kind'] = 'job'
+            row['key'] = 'job:' + job['id']
+            row['mtime'] = job.get('updated_at') or 0
+            rows.append(enrich(row, clean_code(job.get('code') or '').upper(), path if exists else ''))
+        for item in files:
+            if os.path.normcase(item['file_path']) in claimed:
+                continue
+            parsed = parse_filename(item['file_path'])
+            row = {'kind': 'file', 'key': 'file:' + item['id'], 'status': 'local', 'file_exists': True,
+                   'file_path': item['file_path'], 'total_bytes': item['size'], 'mtime': item['mtime'],
+                   'file_name': os.path.basename(item['file_path'])}
+            rows.append(enrich(row, clean_code(parsed.get('code') or '').upper(), item['file_path']))
+        return {'success': True, 'items': rows, 'folder': self.download_manager.download_dir}
+
+    def get_library_playback(self, key):
+        path = self.download_library.path_for(key)
+        if not path:
+            return {'success': False, 'error': '找不到這個本地影片檔案。'}
+        parsed = parse_filename(path)
+        return self._prepare_local_video(path, parsed.get('code') or '', parsed.get('title') or '')
 
     def _prepare_local_video(self, file_path, code='', title=''):
         file_path = os.path.realpath(str(file_path or ''))
@@ -3288,7 +3377,7 @@ class Api:
 
     def set_ui_setting(self, key, value):
         """Persist a small UI preference (pywebview private mode clears localStorage on exit)."""
-        if key not in ('auto_preview', 'sync_presets'):
+        if key not in ('auto_preview', 'sync_presets', 'auto_update_check', 'skipped_update_version'):
             return False
         data = self.get_ui_settings()
         data[key] = value
@@ -4856,6 +4945,23 @@ class Api:
         safe_print(f"Metadata Enricher: Finished. Successfully enriched {changed_total} favorites with accurate release dates.")
 
     def detect_uncensored_leaked(self, code):
+        """Cached wrapper: the probe costs up to two 123av requests (5 s timeout each) and runs
+        every time a sync pane opens a censored code, so sync presets used to wait on it per pane."""
+        ccode = clean_code(code or '').upper()
+        if not ccode or "FC2" in ccode:
+            return None
+        with LEAKED_PROBE_LOCK:
+            hit = LEAKED_PROBE_CACHE.get(ccode)
+            if hit and time.time() - hit[0] < (LEAKED_HIT_TTL if hit[1] else LEAKED_MISS_TTL):
+                return dict(hit[1]) if hit[1] else None
+        result = self._detect_uncensored_leaked_uncached(ccode)
+        with LEAKED_PROBE_LOCK:
+            LEAKED_PROBE_CACHE[ccode] = (time.time(), dict(result) if result else None)
+            if len(LEAKED_PROBE_CACHE) > 2000:
+                LEAKED_PROBE_CACHE.pop(next(iter(LEAKED_PROBE_CACHE)), None)
+        return result
+
+    def _detect_uncensored_leaked_uncached(self, code):
         if not code:
             return None
         ccode = clean_code(code).upper()

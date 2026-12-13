@@ -292,163 +292,300 @@ function formatTransferSize(bytes) {
     return `${size.toFixed(1)} ${units[unit]}`;
 }
 
-async function refreshDownloadJobs() {
-    if (downloadRefreshBusy || !window.pywebview || !window.pywebview.api || !window.pywebview.api.get_downloads) return;
+// Download tab: a card grid of download jobs plus every video file in the download folder.
+const DOWNLOAD_PAGE_SIZE = 30;
+const ACTIVE_DOWNLOAD_STATES = ['probing', 'queued', 'downloading', 'finalizing'];
+let downloadLibrary = [];
+let downloadPage = 1;
+let downloadQuery = '';
+let downloadLibraryLoaded = false;
+const downloadCards = new Map();
+
+function downloadSectionVisible() {
+    const section = document.getElementById('downloadsSection');
+    return Boolean(section && !section.classList.contains('hidden-section'));
+}
+
+async function refreshDownloadJobs(force = false) {
+    const api = window.pywebview && window.pywebview.api;
+    if (downloadRefreshBusy || !api || !api.get_download_library) return;
+    // The folder scan only matters while the tab is open (or when an action asks for it).
+    if (!force && downloadLibraryLoaded && !downloadSectionVisible()) return;
     downloadRefreshBusy = true;
     try {
-        const jobs = await window.pywebview.api.get_downloads();
-        const queue = document.getElementById('downloadQueue');
+        const result = await api.get_download_library();
+        downloadLibrary = (result && result.items) || [];
+        downloadLibraryLoaded = true;
         const summary = document.getElementById('downloadSummary');
-        if (!queue) return;
-        queue.replaceChildren();
-        const activeCount = jobs.filter(job => ['probing', 'queued', 'downloading', 'finalizing'].includes(job.status)).length;
-        if (summary) summary.textContent = `${jobs.length} 個項目・${activeCount} 個進行中`;
-        if (!jobs.length) {
-            const empty = document.createElement('div');
-            empty.className = 'download-empty';
-            empty.textContent = '目前沒有下載項目';
-            queue.appendChild(empty);
-            return;
+        if (summary) {
+            const jobs = downloadLibrary.filter(row => row.kind === 'job').length;
+            const files = downloadLibrary.filter(row => row.file_exists).length;
+            const active = downloadLibrary.filter(row => ACTIVE_DOWNLOAD_STATES.includes(row.status)).length;
+            summary.textContent = `${files} 部本地影片・${jobs} 筆下載紀錄・${active} 個進行中`;
         }
-
-        jobs.forEach(job => {
-            const row = document.createElement('article');
-            row.className = 'download-row';
-            const identity = document.createElement('div');
-            const code = document.createElement('div');
-            code.className = 'download-code';
-            code.textContent = job.code || '未知番號';
-            const title = document.createElement('div');
-            title.className = 'download-title';
-            title.textContent = job.title || job.url;
-            title.title = job.title || job.url;
-            identity.append(code, title);
-
-            const formatArea = document.createElement('div');
-            const formatSelect = document.createElement('select');
-            formatSelect.className = 'download-format-select';
-            formatSelect.disabled = !['ready', 'interrupted'].includes(job.status) || !job.formats.length;
-            (job.formats || []).forEach(format => {
-                const option = document.createElement('option');
-                option.value = format.format_id;
-                option.textContent = `${format.resolution} · ${format.ext.toUpperCase()} · ${format.size_text}`;
-                option.selected = format.format_id === (selectedDownloadFormats.get(job.id) || job.selected_format);
-                formatSelect.appendChild(option);
-            });
-            formatSelect.addEventListener('change', () => selectedDownloadFormats.set(job.id, formatSelect.value));
-            if (!job.formats.length) {
-                const option = document.createElement('option');
-                option.textContent = downloadStatusLabels[job.status] || '尚無可用規格';
-                formatSelect.appendChild(option);
-            }
-            formatArea.appendChild(formatSelect);
-
-            const progressArea = document.createElement('div');
-            const status = document.createElement('div');
-            status.className = 'download-meta';
-            const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
-            let detail = downloadStatusLabels[job.status] || job.status;
-            if (job.status === 'downloading') {
-                const speed = job.speed ? ` · ${formatTransferSize(job.speed)}/s` : '';
-                detail = `${progress}% · ${formatTransferSize(job.downloaded_bytes)}${job.total_bytes ? ` / ${formatTransferSize(job.total_bytes)}` : ''}${speed}`;
-            } else if (job.status === 'completed') {
-                detail = job.file_exists ? `完成 · ${formatTransferSize(job.total_bytes)}` : '下載檔案不存在';
-            }
-            status.textContent = job.error || detail;
-            status.title = job.file_path || job.error || '';
-            progressArea.appendChild(status);
-            if (['downloading', 'finalizing', 'completed'].includes(job.status)) {
-                const track = document.createElement('div');
-                track.className = 'download-progress-track';
-                const fill = document.createElement('div');
-                fill.className = 'download-progress-fill';
-                fill.style.width = `${job.status === 'completed' ? 100 : progress}%`;
-                track.appendChild(fill);
-                progressArea.appendChild(track);
-            }
-
-            const controls = document.createElement('div');
-            controls.className = 'download-controls';
-            if (job.status === 'completed' && job.file_exists) {
-                const open = document.createElement('button');
-                open.className = 'primary-btn sm-btn';
-                open.textContent = '開啟';
-                open.title = '在目前頁面播放影片';
-                open.addEventListener('click', () => openDownloadedVideo(job.id));
-                controls.appendChild(open);
-
-                const sync = document.createElement('button');
-                sync.className = 'glass-btn sm-btn';
-                sync.textContent = '加入同步';
-                sync.addEventListener('click', () => addDownloadedVideoToSync(job.id));
-                controls.appendChild(sync);
-
-                const deleteFile = document.createElement('button');
-                deleteFile.className = 'glass-btn sm-btn';
-                deleteFile.textContent = '刪除檔案';
-                deleteFile.title = '只刪除影片檔，保留下載紀錄';
-                deleteFile.addEventListener('click', async () => {
-                    if (!window.confirm(`確定刪除下載檔案「${job.title || job.code}」？`)) return;
-                    const result = await window.pywebview.api.delete_download_file(job.id);
-                    if (!result.success) showToast(result.error || '無法刪除下載檔案');
-                    refreshDownloadJobs();
-                });
-                controls.appendChild(deleteFile);
-            }
-            if (['ready', 'interrupted'].includes(job.status)) {
-                const start = document.createElement('button');
-                start.className = 'primary-btn sm-btn';
-                start.textContent = '下載';
-                start.disabled = !job.formats.length;
-                start.addEventListener('click', async () => {
-                    const result = await window.pywebview.api.start_download(job.id, formatSelect.value);
-                    if (!result.success) showToast(result.error || '無法開始下載');
-                    refreshDownloadJobs();
-                });
-                controls.appendChild(start);
-            }
-            if (job.status === 'error') {
-                const retry = document.createElement('button');
-                retry.className = 'glass-btn sm-btn';
-                retry.textContent = '重試';
-                retry.addEventListener('click', async () => {
-                    const result = await window.pywebview.api.retry_download(job.id);
-                    if (!result.success) showToast(result.error || '無法重試下載');
-                    refreshDownloadJobs();
-                });
-                controls.appendChild(retry);
-            }
-            if (['probing', 'queued', 'downloading', 'finalizing'].includes(job.status)) {
-                const cancel = document.createElement('button');
-                cancel.className = 'glass-btn sm-btn';
-                cancel.textContent = '取消';
-                cancel.addEventListener('click', async () => {
-                    await window.pywebview.api.cancel_download(job.id);
-                    refreshDownloadJobs();
-                });
-                controls.appendChild(cancel);
-            } else {
-                const remove = document.createElement('button');
-                remove.className = 'glass-btn sm-btn';
-                remove.textContent = '清除紀錄';
-                remove.title = '只從下載清單移除，不會刪除影片檔';
-                remove.addEventListener('click', async () => {
-                    const result = await window.pywebview.api.remove_download(job.id);
-                    if (!result.success) showToast(result.error || '無法移除');
-                    refreshDownloadJobs();
-                });
-                controls.appendChild(remove);
-            }
-
-            row.append(identity, formatArea, progressArea, controls);
-            queue.appendChild(row);
-        });
+        renderDownloadPage();
     } catch (error) {
-        console.error('Download queue refresh failed:', error);
+        console.error('Download library refresh failed:', error);
     } finally {
         downloadRefreshBusy = false;
     }
 }
+
+function filteredDownloads() {
+    const query = downloadQuery.trim().toLowerCase();
+    if (!query) return downloadLibrary;
+    const terms = query.split(/\s+/).filter(Boolean);
+    return downloadLibrary.filter(row => {
+        const text = [row.code, row.title, row.japanese_title, row.actress, row.file_name, row.file_path]
+            .filter(Boolean).join(' ').toLowerCase();
+        return terms.every(term => text.includes(term));
+    });
+}
+
+function renderDownloadPage() {
+    const grid = document.getElementById('downloadsGrid');
+    if (!grid) return;
+    const rows = filteredDownloads();
+    const totalPages = Math.max(1, Math.ceil(rows.length / DOWNLOAD_PAGE_SIZE));
+    downloadPage = Math.min(Math.max(1, downloadPage), totalPages);
+    const pageRows = rows.slice((downloadPage - 1) * DOWNLOAD_PAGE_SIZE, downloadPage * DOWNLOAD_PAGE_SIZE);
+
+    const cards = pageRows.map(row => {
+        const look = [row.img, row.preview, row.code, row.title, row.japanese_title, row.actress, row.upload_date, row.file_exists].join('|');
+        let entry = downloadCards.get(row.key);
+        if (!entry || entry.look !== look) {
+            entry = {card: buildDownloadCard(row), look};
+            downloadCards.set(row.key, entry);
+        }
+        entry.card.downloadRow = row;
+        updateDownloadPanel(entry.card, row);
+        return entry.card;
+    });
+    const liveKeys = new Set(downloadLibrary.map(row => row.key));
+    for (const key of [...downloadCards.keys()]) if (!liveKeys.has(key)) downloadCards.delete(key);
+
+    const shown = [...grid.children].map(child => child.dataset && child.dataset.key);
+    const same = shown.length === cards.length && cards.every((card, index) => shown[index] === card.dataset.key);
+    if (!same) {
+        if (cards.length) {
+            grid.replaceChildren(...cards);
+        } else {
+            const empty = document.createElement('div');
+            empty.className = 'download-empty';
+            empty.style.gridColumn = '1 / -1';
+            empty.textContent = downloadQuery.trim() ? '下載資料夾中沒有符合搜尋的影片' : '目前沒有下載項目，下載資料夾也沒有影片';
+            grid.replaceChildren(empty);
+        }
+        if (typeof applyAutoPreview === 'function') setTimeout(applyAutoPreview, 50);
+    }
+
+    const info = document.getElementById('downloadsPageInfo');
+    if (info) {
+        info.textContent = `第 ${downloadPage} / ${totalPages} 頁｜共 ${rows.length} 部` + (downloadQuery.trim() ? '（搜尋結果）' : '');
+    }
+    const prev = document.getElementById('downloadsPrevPageBtn');
+    const next = document.getElementById('downloadsNextPageBtn');
+    if (prev) prev.disabled = downloadPage <= 1;
+    if (next) next.disabled = downloadPage >= totalPages;
+}
+
+function buildDownloadCard(row) {
+    const card = createVideoCardElement({...row, found: false}, 'download');
+    card.id = '';
+    card.dataset.key = row.key;
+    card.classList.add('download-card');
+    // Favorite actions do not apply to local files.
+    card.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopImmediatePropagation(); }, true);
+    card.querySelector('.card-play.disabled')?.remove();
+    const wrapper = card.querySelector('.card-img-wrapper');
+    if (wrapper && row.file_exists) {
+        wrapper.classList.add('is-playable');
+        wrapper.title = '點一下播放';
+        wrapper.addEventListener('click', () => openDownloadRow(card.downloadRow || row));
+    }
+    const panel = document.createElement('div');
+    panel.className = 'download-card-panel';
+    card.querySelector('.card-content')?.appendChild(panel);
+    return card;
+}
+
+async function downloadRowPlayback(row) {
+    const api = window.pywebview.api;
+    const video = row.kind === 'job' ? await api.get_download_playback(row.id) : await api.get_library_playback(row.file_id);
+    if (!video || !video.success) throw new Error((video && video.error) || '找不到影片檔案');
+    return video;
+}
+
+async function openDownloadRow(row) {
+    try {
+        const video = await downloadRowPlayback(row);
+        await openPlayer(video.player_url, video.code, {
+            playerUrl: video.player_url, autoPlay: true, enableLoopControls: true, videoObj: video
+        });
+    } catch (error) {
+        showToast(`開啟影片失敗：${error.message || error}`);
+    }
+}
+
+async function addDownloadRowToSync(row) {
+    try {
+        await addToSyncWatch(await downloadRowPlayback(row));
+    } catch (error) {
+        showToast(`加入同步播放失敗：${error.message || error}`);
+    }
+}
+
+function downloadStatusText(row) {
+    if (row.kind === 'file') return `本地影片・${formatTransferSize(row.total_bytes)}`;
+    const progress = Math.max(0, Math.min(100, Number(row.progress) || 0));
+    if (row.status === 'downloading') {
+        const speed = row.speed ? `・${formatTransferSize(row.speed)}/s` : '';
+        return `${progress}%・${formatTransferSize(row.downloaded_bytes)}${row.total_bytes ? ` / ${formatTransferSize(row.total_bytes)}` : ''}${speed}`;
+    }
+    if (row.status === 'completed') return row.file_exists ? `已完成・${formatTransferSize(row.total_bytes)}` : '下載檔案不存在';
+    return downloadStatusLabels[row.status] || row.status;
+}
+
+function downloadBadgeText(row) {
+    if (row.kind === 'file') return '本地影片';
+    if (row.status === 'downloading') return `下載中 ${Math.round(Number(row.progress) || 0)}%`;
+    if (row.status === 'completed') return row.file_exists ? '已下載' : '檔案已刪除';
+    return downloadStatusLabels[row.status] || row.status;
+}
+
+function downloadButton(label, className, title, handler) {
+    const button = document.createElement('button');
+    button.className = className;
+    button.textContent = label;
+    if (title) button.title = title;
+    button.addEventListener('click', (e) => { e.stopPropagation(); handler(button); });
+    return button;
+}
+
+function updateDownloadPanel(card, row) {
+    const panel = card.querySelector('.download-card-panel');
+    if (!panel) return;
+    const signature = [row.status, row.progress, row.speed, row.downloaded_bytes, row.total_bytes, row.error,
+        row.file_exists, (row.formats || []).length, row.selected_format].join('|');
+    if (panel.dataset.signature === signature) return;
+    panel.dataset.signature = signature;
+    const badge = card.querySelector('.card-type-badge');
+    if (badge) {
+        badge.textContent = downloadBadgeText(row);
+        badge.className = `card-type card-type-badge download-badge download-badge-${row.kind === 'file' ? 'local' : row.status}`;
+    }
+    panel.replaceChildren();
+
+    let formatSelect = null;
+    if (row.kind === 'job' && !['completed', 'file_deleted'].includes(row.status)) {
+        formatSelect = document.createElement('select');
+        formatSelect.className = 'download-format-select';
+        formatSelect.disabled = !['ready', 'interrupted'].includes(row.status) || !(row.formats || []).length;
+        (row.formats || []).forEach(format => {
+            const option = document.createElement('option');
+            option.value = format.format_id;
+            option.textContent = `${format.resolution} · ${format.ext.toUpperCase()} · ${format.size_text}`;
+            option.selected = format.format_id === (selectedDownloadFormats.get(row.id) || row.selected_format);
+            formatSelect.appendChild(option);
+        });
+        if (!(row.formats || []).length) {
+            const option = document.createElement('option');
+            option.textContent = downloadStatusLabels[row.status] || '尚無可用規格';
+            formatSelect.appendChild(option);
+        }
+        formatSelect.addEventListener('click', e => e.stopPropagation());
+        formatSelect.addEventListener('change', () => selectedDownloadFormats.set(row.id, formatSelect.value));
+        panel.appendChild(formatSelect);
+    }
+
+    const status = document.createElement('div');
+    status.className = 'download-meta';
+    status.textContent = row.error || downloadStatusText(row);
+    status.title = row.file_path || row.error || '';
+    panel.appendChild(status);
+    if (['downloading', 'finalizing'].includes(row.status)) {
+        const track = document.createElement('div');
+        track.className = 'download-progress-track';
+        const fill = document.createElement('div');
+        fill.className = 'download-progress-fill';
+        fill.style.width = `${Math.max(0, Math.min(100, Number(row.progress) || 0))}%`;
+        track.appendChild(fill);
+        panel.appendChild(track);
+    }
+
+    const controls = document.createElement('div');
+    controls.className = 'download-controls';
+    const api = window.pywebview.api;
+    if (row.file_exists) {
+        controls.appendChild(downloadButton('開啟', 'primary-btn sm-btn', '在播放視窗開啟影片', () => openDownloadRow(row)));
+        controls.appendChild(downloadButton('加入同步', 'glass-btn sm-btn', '', () => addDownloadRowToSync(row)));
+    }
+    if (row.kind === 'job') {
+        if (row.status === 'completed' && row.file_exists) {
+            controls.appendChild(downloadButton('刪除檔案', 'glass-btn sm-btn', '只刪除影片檔，保留下載紀錄', async () => {
+                if (!window.confirm(`確定刪除下載檔案「${row.title || row.code}」？`)) return;
+                const result = await api.delete_download_file(row.id);
+                if (!result.success) showToast(result.error || '無法刪除下載檔案');
+                refreshDownloadJobs(true);
+            }));
+        }
+        if (['ready', 'interrupted'].includes(row.status)) {
+            const start = downloadButton('下載', 'primary-btn sm-btn', '', async () => {
+                const result = await api.start_download(row.id, formatSelect ? formatSelect.value : '');
+                if (!result.success) showToast(result.error || '無法開始下載');
+                refreshDownloadJobs(true);
+            });
+            start.disabled = !(row.formats || []).length;
+            controls.appendChild(start);
+        }
+        if (row.status === 'error') {
+            controls.appendChild(downloadButton('重試', 'glass-btn sm-btn', '', async () => {
+                const result = await api.retry_download(row.id);
+                if (!result.success) showToast(result.error || '無法重試下載');
+                refreshDownloadJobs(true);
+            }));
+        }
+        if (ACTIVE_DOWNLOAD_STATES.includes(row.status)) {
+            controls.appendChild(downloadButton('取消', 'glass-btn sm-btn', '', async () => {
+                await api.cancel_download(row.id);
+                refreshDownloadJobs(true);
+            }));
+        } else {
+            controls.appendChild(downloadButton('清除紀錄', 'glass-btn sm-btn', '只從下載清單移除，不會刪除影片檔', async () => {
+                const result = await api.remove_download(row.id);
+                if (!result.success) showToast(result.error || '無法移除');
+                refreshDownloadJobs(true);
+            }));
+        }
+    }
+    panel.appendChild(controls);
+}
+
+function initDownloadLibraryControls() {
+    const input = document.getElementById('downloadSearchInput');
+    const button = document.getElementById('downloadSearchBtn');
+    if (!input || input.dataset.ready) return;
+    input.dataset.ready = '1';
+    const apply = () => {
+        downloadQuery = input.value;
+        downloadPage = 1;
+        renderDownloadPage();
+    };
+    input.addEventListener('input', apply);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
+    button?.addEventListener('click', apply);
+    document.getElementById('downloadsPrevPageBtn')?.addEventListener('click', () => {
+        downloadPage -= 1;
+        renderDownloadPage();
+        document.getElementById('downloadsGrid')?.scrollIntoView({block: 'start'});
+    });
+    document.getElementById('downloadsNextPageBtn')?.addEventListener('click', () => {
+        downloadPage += 1;
+        renderDownloadPage();
+        document.getElementById('downloadsGrid')?.scrollIntoView({block: 'start'});
+    });
+}
+onDOMReady(initDownloadLibraryControls);
 
 // Navigation Logic
 onDOMReady(() => {
@@ -493,7 +630,7 @@ onDOMReady(() => {
             } else if (targetId === 'huangguoSection' && window.pywebview) {
                 huangguoManager.onHomeActivated();
             } else if (targetId === 'downloadsSection') {
-                refreshDownloadJobs();
+                refreshDownloadJobs(true);
             }
         });
     });
@@ -2037,6 +2174,20 @@ function clearLoopEnd(paneId) {
     showToast(`已清除片段 ${data.segIndex + 1} 的終點`);
 }
 
+// Embed URLs resolved this session, so switching back to a preset does not ask the backend again.
+// Token-based player URLs are not cached (the backend only keeps a limited number of tokens).
+const embedUrlCache = new Map();
+async function cachedEmbedUrl(url, code) {
+    const key = `${url}|${code || ''}`;
+    if (embedUrlCache.has(key)) return embedUrlCache.get(key);
+    const resolved = await window.pywebview.api.get_embed_url(url, code);
+    if (resolved && !/[?&]token=/.test(resolved)) {
+        embedUrlCache.set(key, resolved);
+        if (embedUrlCache.size > 300) embedUrlCache.delete(embedUrlCache.keys().next().value);
+    }
+    return resolved;
+}
+
 async function addToSyncWatch(videoOrUrl, targetPaneId = null) {
     let url = typeof videoOrUrl === 'object' ? videoOrUrl.url : videoOrUrl;
     let videoObj = typeof videoOrUrl === 'object' ? videoOrUrl : null;
@@ -2052,7 +2203,7 @@ async function addToSyncWatch(videoOrUrl, targetPaneId = null) {
         playerUrl = videoObj.player_url || url;
     } else if(window.pywebview) {
         const code = videoObj ? videoObj.code : null;
-        playerUrl = await window.pywebview.api.get_embed_url(url, code);
+        playerUrl = await cachedEmbedUrl(url, code);
     }
     if (!(videoObj && videoObj.is_local) && playerUrl && !playerUrl.includes('muted=')) {
         playerUrl += (playerUrl.includes('?') ? '&' : '?') + 'muted=1';
@@ -5098,8 +5249,10 @@ function setAutoPreview(enabled) {
 }
 
 onDOMReady(() => {
+    // The toggle sits at the right end of each tab's page bar. The favorites page has no
+    // page bar, so it keeps the toggle in its filter row.
     const hosts = [
-        ...document.querySelectorAll('.home-toolbar, .tab-toolbar'),
+        ...document.querySelectorAll('.pagination-container'),
         document.getElementById('sortOrderSelect')?.parentElement
     ].filter(Boolean);
     for (const host of hosts) {
@@ -5209,15 +5362,24 @@ window.addEventListener('resize', () => {
 //   儲存組合 writes the current pane count and videos into the selected slot (UiSettings.json).
 //   Switching keeps the state being left in memory, so switching back loses nothing unsaved.
 // ============================================================================
-const SYNC_PRESET_SLOTS = ['default', 'A', 'B', 'C'];
+// Sync-watch presets (1.4.3): "預設" is a scratch area that is never saved. A, B and C always
+// exist and can be renamed; "+" adds named groups up to SYNC_PRESET_MAX. "儲存組合" asks which
+// group to store into.
+const SYNC_PRESET_MAX = 15;
+const SYNC_PRESET_BASE = ['A', 'B', 'C'];
+const SYNC_PRESET_NAME_MAX = 12;
 const SYNC_PRESET_FIELDS = ['url', 'code', 'title', 'japanese_title', 'actress', 'img', 'cover', 'type',
                             'platform', 'is_local', 'file_path', 'upload_date'];
-let syncPresets = {active: 'default', names: {A: 'A', B: 'B', C: 'C'}, slots: {}};
+let syncPresets = {version: 3, active: 'default', order: [...SYNC_PRESET_BASE], names: {A: 'A', B: 'B', C: 'C'}, slots: {}};
 const syncPresetMemory = {};
 let syncPresetBusy = false;
 
 function syncPresetLabel(slot) {
     return slot === 'default' ? '預設' : (syncPresets.names[slot] || slot);
+}
+
+function isSyncPresetSlot(slot) {
+    return slot === 'default' || syncPresets.order.includes(slot);
 }
 
 function snapshotSyncPanes() {
@@ -5269,19 +5431,83 @@ function persistSyncPresets() {
     try { window.pywebview?.api?.set_ui_setting?.('sync_presets', syncPresets); } catch (e) {}
 }
 
+// Returns the cleaned name, or null (with a toast) when it is empty or already used by another group.
+function cleanSyncPresetName(raw, exceptSlot) {
+    const name = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, SYNC_PRESET_NAME_MAX);
+    if (!name) return null;
+    const key = name.toLowerCase();
+    const clash = ['default', ...syncPresets.order].some(slot => slot !== exceptSlot && syncPresetLabel(slot).toLowerCase() === key);
+    if (clash) {
+        showToast(`已有名為「${name}」的組合，請換一個名稱`);
+        return null;
+    }
+    return name;
+}
+
+function savedPresetText(slot) {
+    const saved = syncPresets.slots[slot];
+    return saved ? `${saved.panes.filter(Boolean).length} 部／${saved.count} 欄` : '空';
+}
+
+function renderSyncPresetSlots() {
+    const box = document.getElementById('syncPresetSlots');
+    if (!box) return;
+    if (box.querySelector('input.preset-rename')) return;  // do not destroy an open name editor
+    box.replaceChildren();
+    for (const slot of ['default', ...syncPresets.order]) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'preset-slot';
+        btn.dataset.slot = slot;
+        const label = document.createElement('span');
+        label.className = 'preset-label';
+        label.textContent = syncPresetLabel(slot);
+        btn.appendChild(label);
+        if (slot === 'default') {
+            btn.title = '暫存區：可自由載入影片，但不會被儲存';
+        } else {
+            btn.title = `${syncPresetLabel(slot)}（${savedPresetText(slot)}）｜雙擊或右鍵可改名`;
+        }
+        if (slot !== 'default' && !SYNC_PRESET_BASE.includes(slot)) {
+            const del = document.createElement('span');
+            del.className = 'preset-del';
+            del.textContent = '×';
+            del.title = '刪除這個組合';
+            del.addEventListener('click', (e) => { e.stopPropagation(); deleteSyncPreset(slot); });
+            btn.appendChild(del);
+        }
+        let clickTimer = 0;
+        btn.addEventListener('click', () => {
+            if (btn.querySelector('input')) return;
+            clearTimeout(clickTimer);
+            // Delay a little so a double-click (rename) does not also switch.
+            clickTimer = setTimeout(() => switchSyncPreset(slot), slot === 'default' ? 0 : 220);
+        });
+        btn.addEventListener('dblclick', (e) => { e.preventDefault(); clearTimeout(clickTimer); renameSyncPreset(btn); });
+        btn.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); clearTimeout(clickTimer); renameSyncPreset(btn); });
+        box.appendChild(btn);
+    }
+}
+
 function paintSyncPresetBar() {
-    document.querySelectorAll('#syncPresetBar .preset-slot').forEach(btn => {
+    renderSyncPresetSlots();
+    document.querySelectorAll('#syncPresetSlots .preset-slot').forEach(btn => {
         const slot = btn.dataset.slot;
-        if (!btn.querySelector('input')) btn.textContent = syncPresetLabel(slot);
         btn.classList.toggle('active', slot === syncPresets.active);
-        btn.classList.toggle('saved', !!syncPresets.slots[slot]);
+        btn.classList.toggle('saved', slot === 'default' || !!syncPresets.slots[slot]);
     });
+    const add = document.getElementById('syncPresetAddBtn');
+    if (add) {
+        const full = syncPresets.order.length >= SYNC_PRESET_MAX;
+        add.disabled = full;
+        add.title = full ? `已達上限 ${SYNC_PRESET_MAX} 組，請先刪除不用的組合` : `新增並命名組合（最多 ${SYNC_PRESET_MAX} 組）`;
+    }
     const hint = document.getElementById('syncPresetHint');
     if (hint) {
-        const saved = syncPresets.slots[syncPresets.active];
-        hint.textContent = saved
-            ? `「${syncPresetLabel(syncPresets.active)}」已儲存 ${saved.panes.filter(Boolean).length} 部／${saved.count} 欄`
-            : `「${syncPresetLabel(syncPresets.active)}」尚未儲存`;
+        const slot = syncPresets.active;
+        hint.textContent = slot === 'default'
+            ? '「預設」不會被儲存；按「儲存組合」選擇要存到哪一組'
+            : (syncPresets.slots[slot] ? `「${syncPresetLabel(slot)}」已儲存 ${savedPresetText(slot)}` : `「${syncPresetLabel(slot)}」尚未儲存`);
     }
 }
 
@@ -5338,9 +5564,10 @@ async function loadSyncState(state) {
         try { localStorage.setItem('sync_slots', String(count)); } catch (e) {}
         const items = (state?.panes || []).slice(0, count);
         let missing = 0;
-        for (let i = 0; i < items.length; i++) {
-            const item = items[i];
-            if (!item) continue;
+        // Load every pane at once: each one waits on the backend (embed URL, local file), and doing
+        // them one after another made switching presets take the sum of all those waits.
+        await Promise.all(items.map(async (item, i) => {
+            if (!item) return;
             const paneId = `sync-pane-${i}`;
             try {
                 let video = {...item};
@@ -5358,7 +5585,7 @@ async function loadSyncState(state) {
                 const pane = document.getElementById(paneId);
                 if (pane) pane.innerHTML = `<span class="pane-text">影片已無法載入：${String(item.code || item.title || '').replace(/[<>&"]/g, '')}</span>`;
             }
-        }
+        }));
         if (missing) showToast(`有 ${missing} 部影片已無法載入，該欄位保持空白`);
     } finally {
         window.__syncPresetRestoring = false;
@@ -5366,7 +5593,7 @@ async function loadSyncState(state) {
 }
 
 async function switchSyncPreset(slot) {
-    if (syncPresetBusy || !SYNC_PRESET_SLOTS.includes(slot)) return;
+    if (syncPresetBusy || !isSyncPresetSlot(slot)) return;
     const current = syncPresets.active;
     if (slot === current) {
         // Only reload the saved state when nothing has been loaded this session (e.g. right after start).
@@ -5385,7 +5612,9 @@ async function switchSyncPreset(slot) {
             showToast(`已切換到「${syncPresetLabel(slot)}」`);
         } else {
             await loadSyncState({count: paneCount, panes: []});
-            showToast(`「${syncPresetLabel(slot)}」尚未儲存：載入影片後按「儲存組合」`);
+            showToast(slot === 'default'
+                ? '已切換到「預設」：這裡的內容不會被儲存'
+                : `「${syncPresetLabel(slot)}」尚未儲存：載入影片後按「儲存組合」選它`);
         }
     } finally {
         syncPresetBusy = false;
@@ -5393,46 +5622,169 @@ async function switchSyncPreset(slot) {
     }
 }
 
-function saveSyncPreset() {
-    const slot = syncPresets.active;
+function saveSyncPresetTo(slot) {
+    if (!syncPresets.order.includes(slot)) return;
+    if (syncPresets.slots[slot] && !window.confirm(`「${syncPresetLabel(slot)}」已有儲存內容（${savedPresetText(slot)}），確定要覆寫嗎？`)) return;
     const state = snapshotSyncPanes();
     syncPresets.slots[slot] = state;
     syncPresetMemory[slot] = state;
+    syncPresets.active = slot;
     persistSyncPresets();
     paintSyncPresetBar();
     showToast(`已儲存到「${syncPresetLabel(slot)}」：${state.panes.filter(Boolean).length} 部影片／${state.count} 欄`);
 }
 
-function renameSyncPreset(btn) {
-    const slot = btn.dataset.slot;
-    if (slot === 'default' || btn.querySelector('input')) return;
+function toggleSyncPresetSavePop(force) {
+    const pop = document.getElementById('syncPresetSavePop');
+    if (!pop) return;
+    const open = force !== undefined ? force : pop.classList.contains('hidden');
+    if (!open) { pop.classList.add('hidden'); return; }
+    pop.replaceChildren();
+    const title = document.createElement('div');
+    title.className = 'preset-save-title';
+    title.textContent = '存到哪一組？';
+    pop.appendChild(title);
+    for (const slot of syncPresets.order) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'preset-save-choice' + (slot === syncPresets.active ? ' active' : '');
+        btn.dataset.slot = slot;
+        const name = document.createElement('span');
+        name.textContent = syncPresetLabel(slot);
+        const info = document.createElement('small');
+        info.textContent = syncPresets.slots[slot] ? `已存 ${savedPresetText(slot)}` : '空';
+        btn.append(name, info);
+        btn.addEventListener('click', (e) => { e.stopPropagation(); pop.classList.add('hidden'); saveSyncPresetTo(slot); });
+        pop.appendChild(btn);
+    }
+    pop.classList.remove('hidden');
+}
+
+function deleteSyncPreset(slot) {
+    if (SYNC_PRESET_BASE.includes(slot) || !syncPresets.order.includes(slot)) return;
+    if (!window.confirm(`確定刪除組合「${syncPresetLabel(slot)}」？已儲存的內容會一起刪除。`)) return;
+    const name = syncPresetLabel(slot);
+    syncPresets.order = syncPresets.order.filter(id => id !== slot);
+    delete syncPresets.names[slot];
+    delete syncPresets.slots[slot];
+    delete syncPresetMemory[slot];
+    // The videos on screen stay; they now belong to the unsaved "預設" area.
+    if (syncPresets.active === slot) syncPresets.active = 'default';
+    persistSyncPresets();
+    paintSyncPresetBar();
+    showToast(`已刪除組合「${name}」`);
+}
+
+// Inline name editor. onCommit(name) returns false to keep the editor open (e.g. duplicate name).
+function openPresetNameEditor(host, initial, onCommit, onCancel) {
     const input = document.createElement('input');
     input.className = 'preset-rename';
-    input.value = syncPresetLabel(slot);
-    input.maxLength = 12;
-    btn.textContent = '';
-    btn.appendChild(input);
+    input.value = initial;
+    input.maxLength = SYNC_PRESET_NAME_MAX;
+    host.replaceChildren(input);
     input.focus();
     input.select();
     let done = false;
-    const finish = (commit) => {
+    // From Enter a rejected name keeps the editor open; from blur it is dropped.
+    const finish = (commit, fromBlur) => {
         if (done) return;
+        // Set first: removing the editor fires blur, which must not run this again.
         done = true;
-        const name = input.value.trim();
-        if (commit && name) {
-            syncPresets.names[slot] = name;
-            persistSyncPresets();
+        if (commit && input.value.trim()) {
+            if (onCommit(input.value) === false) {
+                if (!fromBlur) { done = false; input.focus(); input.select(); return; }
+                onCancel();
+            }
+        } else {
+            onCancel();
         }
-        input.remove();
+        if (input.isConnected) input.remove();
         paintSyncPresetBar();
     };
     input.addEventListener('keydown', (e) => {
         e.stopPropagation();
-        if (e.key === 'Enter') finish(true);
-        if (e.key === 'Escape') finish(false);
+        if (e.key === 'Enter') finish(true, false);
+        if (e.key === 'Escape') finish(false, false);
     });
     input.addEventListener('click', (e) => e.stopPropagation());
-    input.addEventListener('blur', () => finish(true));
+    input.addEventListener('dblclick', (e) => e.stopPropagation());
+    input.addEventListener('blur', () => finish(true, true));
+}
+
+function renameSyncPreset(btn) {
+    const slot = btn.dataset.slot;
+    if (slot === 'default' || btn.querySelector('input')) return;
+    openPresetNameEditor(btn, syncPresetLabel(slot), (raw) => {
+        const name = cleanSyncPresetName(raw, slot);
+        if (!name) return false;
+        syncPresets.names[slot] = name;
+        persistSyncPresets();
+        return true;
+    }, () => {});
+}
+
+function addSyncPreset() {
+    if (syncPresets.order.length >= SYNC_PRESET_MAX) {
+        showToast(`組合已達上限 ${SYNC_PRESET_MAX} 組，請先刪除不用的組合`);
+        return;
+    }
+    const box = document.getElementById('syncPresetSlots');
+    if (!box || box.querySelector('input.preset-rename')) return;
+    const holder = document.createElement('button');
+    holder.type = 'button';
+    holder.className = 'preset-slot preset-new';
+    box.appendChild(holder);
+    let n = syncPresets.order.length + 1;
+    while (['default', ...syncPresets.order].some(s => syncPresetLabel(s) === `組合 ${n}`)) n++;
+    openPresetNameEditor(holder, `組合 ${n}`, (raw) => {
+        const name = cleanSyncPresetName(raw, '');
+        if (!name) return false;
+        let id;
+        do { id = 'P' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); } while (syncPresets.names[id]);
+        syncPresets.order.push(id);
+        syncPresets.names[id] = name;
+        holder.remove();
+        persistSyncPresets();
+        showToast(`已新增組合「${name}」：按「儲存組合」選它即可存入目前畫面`);
+        return true;
+    }, () => holder.remove());
+}
+
+// Accepts every saved format: 1.4.2 and older ({active, names, slots: {default, A, B, C}}) and 1.4.3 (version 3).
+// A preset saved in the old "預設" slot moves to a new group named 原預設, so nothing is lost.
+function migrateSyncPresets(saved) {
+    const result = {version: 3, active: 'default', order: [...SYNC_PRESET_BASE], names: {A: 'A', B: 'B', C: 'C'}, slots: {}};
+    let changed = !saved || saved.version !== 3;
+    if (!saved || typeof saved !== 'object') return {presets: result, changed: false};
+    const names = (saved.names && typeof saved.names === 'object') ? saved.names : {};
+    const slots = (saved.slots && typeof saved.slots === 'object') ? saved.slots : {};
+    const extra = Array.isArray(saved.order) ? saved.order.filter(id => typeof id === 'string' && id && id !== 'default' && !SYNC_PRESET_BASE.includes(id)) : [];
+    result.order = [...SYNC_PRESET_BASE, ...[...new Set(extra)]].slice(0, SYNC_PRESET_MAX);
+    for (const slot of result.order) {
+        const name = String(names[slot] || '').trim().slice(0, SYNC_PRESET_NAME_MAX);
+        result.names[slot] = name || slot;
+        const state = migrateSyncPresetState(slots[slot]);
+        if (state) {
+            if (slots[slot].version !== 2) changed = true;
+            result.slots[slot] = state;
+        }
+    }
+    const oldDefault = migrateSyncPresetState(slots.default);
+    if (oldDefault && oldDefault.panes.some(Boolean)) {
+        if (result.order.length < SYNC_PRESET_MAX) {
+            const id = 'Pdefault';
+            result.order.push(id);
+            let name = '原預設';
+            let n = 2;
+            while (Object.values(result.names).includes(name)) name = `原預設 ${n++}`;
+            result.names[id] = name;
+            result.slots[id] = oldDefault;
+        }
+        changed = true;
+    }
+    result.active = result.order.includes(saved.active) ? saved.active : 'default';
+    if (saved.active === 'default' && oldDefault && result.order.includes('Pdefault')) result.active = 'Pdefault';
+    return {presets: result, changed};
 }
 
 async function initSyncPresets() {
@@ -5443,44 +5795,135 @@ async function initSyncPresets() {
         const settings = await window.pywebview?.api?.get_ui_settings?.();
         const saved = settings && settings.sync_presets;
         if (saved && typeof saved === 'object') {
-            syncPresets = {
-                active: SYNC_PRESET_SLOTS.includes(saved.active) ? saved.active : 'default',
-                names: {A: 'A', B: 'B', C: 'C', ...(saved.names || {})},
-                slots: {},
-            };
-            let migrated = false;
-            if (saved.slots && typeof saved.slots === 'object') {
-                for (const slot of SYNC_PRESET_SLOTS) {
-                    const state = migrateSyncPresetState(saved.slots[slot]);
-                    if (!state) continue;
-                    if (saved.slots[slot].version !== 2) migrated = true;
-                    syncPresets.slots[slot] = state;
-                }
-            }
-            if (migrated) persistSyncPresets();
+            const migrated = migrateSyncPresets(saved);
+            syncPresets = migrated.presets;
+            if (migrated.changed) persistSyncPresets();
         }
     } catch (e) {}
-    document.getElementById('syncPresetSaveBtn')?.addEventListener('click', saveSyncPreset);
+    document.getElementById('syncPresetSaveBtn')?.addEventListener('click', (e) => { e.stopPropagation(); toggleSyncPresetSavePop(); });
+    document.getElementById('syncPresetSavePop')?.addEventListener('click', (e) => e.stopPropagation());
+    document.getElementById('syncPresetAddBtn')?.addEventListener('click', addSyncPreset);
     const help = document.getElementById('syncPresetHelp');
     const helpPop = document.getElementById('syncPresetHelpPop');
     if (help && helpPop) {
         help.addEventListener('click', (e) => { e.stopPropagation(); helpPop.classList.toggle('hidden'); });
         helpPop.addEventListener('click', (e) => e.stopPropagation());
-        document.addEventListener('click', () => helpPop.classList.add('hidden'));
     }
-    bar.querySelectorAll('.preset-slot').forEach(btn => {
-        let clickTimer = 0;
-        btn.addEventListener('click', () => {
-            if (btn.querySelector('input')) return;
-            // Delay a little so a double-click (rename) does not also switch.
-            clearTimeout(clickTimer);
-            clickTimer = setTimeout(() => switchSyncPreset(btn.dataset.slot), btn.dataset.slot === 'default' ? 0 : 220);
-        });
-        btn.addEventListener('dblclick', (e) => { e.preventDefault(); clearTimeout(clickTimer); renameSyncPreset(btn); });
-        btn.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); clearTimeout(clickTimer); renameSyncPreset(btn); });
+    document.addEventListener('click', () => {
+        helpPop?.classList.add('hidden');
+        toggleSyncPresetSavePop(false);
     });
     paintSyncPresetBar();
+    setTimeout(warmSyncPresetUrls, 4000);
+}
+
+// Resolve the embed URLs of saved presets in the background (three at a time), so the first
+// switch to a preset does not wait for them.
+async function warmSyncPresetUrls() {
+    const seen = new Set();
+    const jobs = [];
+    for (const slot of syncPresets.order) {
+        for (const item of (syncPresets.slots[slot]?.panes || [])) {
+            if (!item || item.is_local || !item.url) continue;
+            const key = `${item.url}|${item.code || ''}`;
+            if (seen.has(key) || jobs.length >= 45) continue;
+            seen.add(key);
+            jobs.push(item);
+        }
+    }
+    const worker = async () => {
+        while (jobs.length) {
+            const item = jobs.shift();
+            try { await cachedEmbedUrl(item.url, item.code); } catch (e) {}
+        }
+    };
+    await Promise.all([worker(), worker(), worker()]);
 }
 
 window.addEventListener('pywebviewready', initSyncPresets);
 onDOMReady(() => { if (window.pywebview?.api) initSyncPresets(); });
+
+// Automatic update check (1.4.3): shortly after start and every 6 hours, unless turned off in
+// settings. Only the public GitHub release is queried; failures stay silent.
+const AUTO_UPDATE_INTERVAL = 6 * 3600 * 1000;
+let autoUpdateEnabled = true;
+let skippedUpdateVersion = '';
+let autoUpdateTimer = 0;
+let autoUpdateStarted = false;
+
+async function runAutoUpdateCheck() {
+    if (!autoUpdateEnabled || !window.pywebview?.api?.check_for_updates) return;
+    const modal = document.getElementById('updatePromptModal');
+    if (modal && !modal.classList.contains('hidden')) return;
+    let res = null;
+    try { res = await window.pywebview.api.check_for_updates(); } catch (e) { return; }
+    if (!autoUpdateEnabled || !res || !res.download_url || !res.version) return;
+    if (res.version === skippedUpdateVersion) return;
+    showUpdatePrompt(res);
+}
+
+function showUpdatePrompt(res) {
+    const modal = document.getElementById('updatePromptModal');
+    if (!modal) return;
+    document.getElementById('updatePromptText').textContent = `JApp v${res.version} 已發布，要立即更新嗎？更新完成後 JApp 會自動重新啟動。`;
+    document.getElementById('updatePromptNotes').textContent = res.release_notes || '無更新說明';
+    modal.dataset.version = res.version;
+    modal._update = res;
+    modal.classList.remove('hidden');
+}
+
+function closeUpdatePrompt() {
+    document.getElementById('updatePromptModal')?.classList.add('hidden');
+}
+
+function scheduleAutoUpdate() {
+    clearInterval(autoUpdateTimer);
+    autoUpdateTimer = 0;
+    if (autoUpdateEnabled) autoUpdateTimer = setInterval(runAutoUpdateCheck, AUTO_UPDATE_INTERVAL);
+}
+
+async function initAutoUpdate() {
+    if (autoUpdateStarted || !window.pywebview?.api) return;
+    autoUpdateStarted = true;
+    try {
+        const settings = await window.pywebview.api.get_ui_settings?.();
+        if (settings && settings.auto_update_check === false) autoUpdateEnabled = false;
+        skippedUpdateVersion = (settings && settings.skipped_update_version) || '';
+    } catch (e) {}
+    const toggle = document.getElementById('autoUpdateCheckToggle');
+    if (toggle) {
+        toggle.checked = autoUpdateEnabled;
+        toggle.addEventListener('change', () => {
+            autoUpdateEnabled = toggle.checked;
+            window.pywebview.api.set_ui_setting?.('auto_update_check', autoUpdateEnabled);
+            scheduleAutoUpdate();
+            showToast(autoUpdateEnabled ? '已開啟自動檢查更新' : '已關閉自動檢查更新');
+        });
+    }
+    const modal = document.getElementById('updatePromptModal');
+    document.getElementById('updatePromptLater')?.addEventListener('click', closeUpdatePrompt);
+    document.getElementById('updatePromptSkip')?.addEventListener('click', () => {
+        skippedUpdateVersion = modal.dataset.version || '';
+        window.pywebview.api.set_ui_setting?.('skipped_update_version', skippedUpdateVersion);
+        closeUpdatePrompt();
+        showToast(`已略過 v${skippedUpdateVersion}，有更新的版本時會再提醒`);
+    });
+    document.getElementById('updatePromptNow')?.addEventListener('click', () => {
+        const res = modal._update;
+        closeUpdatePrompt();
+        if (!res) return;
+        // Reuse the settings page flow so its progress bar shows the download and install.
+        currentUpdateInfo = res;
+        document.querySelector('.nav-item[data-target="settings"]')?.click();
+        const status = document.getElementById('updateStatusText');
+        if (status) status.innerText = `發現新版本 v${res.version}，正在更新...`;
+        document.getElementById('newVersionText') && (document.getElementById('newVersionText').innerText = 'v' + res.version);
+        document.getElementById('releaseNotesText') && (document.getElementById('releaseNotesText').innerText = res.release_notes || '無更新說明');
+        document.getElementById('updateInfoArea')?.classList.remove('hidden');
+        startUpdate();
+    });
+    scheduleAutoUpdate();
+    setTimeout(runAutoUpdateCheck, 8000);
+}
+window.addEventListener('pywebviewready', initAutoUpdate);
+onDOMReady(() => { if (window.pywebview?.api) initAutoUpdate(); });

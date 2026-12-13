@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>JApp</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.4.2">
+    <link rel="stylesheet" href="style.css?v=1.4.3">
 </head>
 <body tabindex="0">
     <div class="background-shape shape1"></div>
@@ -162,10 +162,19 @@
                         </label>
                         <span id="downloadSummary" class="download-summary">0 個項目</span>
                         <button id="openDownloadFolderBtn" class="glass-btn sm-btn" title="開啟下載資料夾">開啟資料夾</button>
+                        <div class="tab-search-box download-search-box" style="position: relative; display: flex; align-items: center; gap: 4px;">
+                            <input type="text" id="downloadSearchInput"
+                                placeholder="搜尋下載資料夾內的影片（番號、片名、女優）"
+                                style="width: 100%; padding: 0.5rem 0.9rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: white; border-radius: 10px; font-size: 0.85rem; outline: none;">
+                            <button id="downloadSearchBtn" class="primary-btn" style="padding: 0.5rem 1.2rem; border-radius: 10px; font-weight: 600; white-space: nowrap;">搜尋</button>
+                        </div>
                     </div>
                 </header>
-                <div id="downloadQueue" class="download-queue">
-                    <div class="download-empty">目前沒有下載項目</div>
+                <main id="downloadsGrid" class="video-grid downloads-grid"></main>
+                <div id="downloadsPagination" class="pagination-container">
+                    <button id="downloadsPrevPageBtn" class="primary-btn sm-btn">◀ 上一頁</button>
+                    <span id="downloadsPageInfo" class="page-info">第 1 頁 / 共 1 頁</span>
+                    <button id="downloadsNextPageBtn" class="primary-btn sm-btn">下一頁 ▶</button>
                 </div>
             </section>
 
@@ -194,20 +203,21 @@
                         </div>
                     </div>
                     <div id="syncPresetBar" class="sync-preset-bar">
-                        <button id="syncPresetSaveBtn" type="button" class="preset-save-btn" title="把目前的欄位數量與影片存到選取中的組合">儲存組合</button>
+                        <span class="preset-save-wrap">
+                            <button id="syncPresetSaveBtn" type="button" class="preset-save-btn" title="選擇要把目前的欄位數量與影片存到哪一組">儲存組合</button>
+                            <span id="syncPresetSavePop" class="preset-save-pop hidden"></span>
+                        </span>
                         <span class="preset-sep"></span>
-                        <button type="button" class="preset-slot" data-slot="default">預設</button>
-                        <button type="button" class="preset-slot" data-slot="A" title="雙擊或右鍵可改名">A</button>
-                        <button type="button" class="preset-slot" data-slot="B" title="雙擊或右鍵可改名">B</button>
-                        <button type="button" class="preset-slot" data-slot="C" title="雙擊或右鍵可改名">C</button>
+                        <span id="syncPresetSlots" class="preset-slots"></span>
+                        <button id="syncPresetAddBtn" type="button" class="preset-add" title="新增並命名組合（最多 15 組）">+</button>
                         <span class="preset-help-wrap">
                             <button id="syncPresetHelp" type="button" class="preset-help" title="使用說明">?</button>
                             <span id="syncPresetHelpPop" class="preset-help-pop hidden">
                                 <b>組合使用說明</b>
-                                1. 先選「預設／A／B／C」其中一組，再載入影片、調整欄位數與重播片段。<br>
-                                2. 按「儲存組合」：存下欄位數、每欄影片、每部影片的音量與三段重播片段。<br>
-                                3. 點其他組合即可切換；切回來會還原該組儲存的內容。<br>
-                                4. 雙擊或右鍵 A／B／C 可改名。<br>
+                                1. 「預設」是暫存區，可以自由載入影片，但不會被儲存。<br>
+                                2. 按「儲存組合」選擇要存到哪一組：會存下欄位數、每欄影片、每部影片的音量與三段重播片段；已有內容的組合會先詢問是否覆寫。<br>
+                                3. 點組合即可切換，切回來會還原該組儲存的內容。<br>
+                                4. 雙擊或右鍵組合可改名；按「+」新增並命名組合，最多 15 組；新增的組合可按 × 刪除，A／B／C 不能刪除。<br>
                                 5. 滑到影片上，左上角的 1／2／3 切換重播片段，起點、終點設定目前片段，重設鈕清除目前片段。
                             </span>
                         </span>
@@ -438,6 +448,19 @@
             </section>
 
             <!-- Settings -->
+            <div id="updatePromptModal" class="update-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="updatePromptTitle">
+                <div class="update-prompt-box">
+                    <h3 id="updatePromptTitle">發現新版本</h3>
+                    <p id="updatePromptText"></p>
+                    <pre id="updatePromptNotes"></pre>
+                    <div class="update-prompt-actions">
+                        <button id="updatePromptSkip" type="button" class="glass-btn">略過此版本</button>
+                        <button id="updatePromptLater" type="button" class="glass-btn">稍後</button>
+                        <button id="updatePromptNow" type="button" class="primary-btn">立即更新</button>
+                    </div>
+                    <p class="update-prompt-hint">可在「設定 → 系統更新」關閉自動檢查。</p>
+                </div>
+            </div>
             <section id="settings" class="content-section glass hidden-section">
                 <header>
                     <h1>⚙️ 系統設定</h1>
@@ -485,6 +508,9 @@
                                     <span style="font-weight: 600; color: #fff; font-size: 0.95rem;">系統狀態: <span style="color: #10b981; font-weight: bold;">已啟用</span><span id="currentVersionText" style="display: none;"></span></span>
                                     <span id="updateStatusText" style="color: #94a3b8; font-size: 0.85rem;">尚未檢查更新</span>
                                 </div>
+                                <label class="auto-update-toggle" title="開啟 JApp 時與之後每 6 小時檢查一次 GitHub 是否有新版；只查詢版本，不會傳送任何個人資料">
+                                    <input type="checkbox" id="autoUpdateCheckToggle" checked> 自動檢查更新
+                                </label>
                                 <button id="checkUpdateBtn" class="primary-btn" style="background: linear-gradient(135deg, #10b981, #059669); color: white; padding: 0.6rem 1.4rem; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s; border: none; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.2);">檢查更新</button>
                             </div>
                             
@@ -592,6 +618,6 @@
     <!-- Floating Restore UI Button for Stealth Mode -->
     <button id="restoreUiBtn" class="stealth-restore-btn hidden" title="按 Esc 鍵或點擊此處可恢復完整介面">🖥️ 顯示 UI (Esc)</button>
 
-    <script src="script.js?v=1.4.2"></script>
+    <script src="script.js?v=1.4.3"></script>
 </body>
 </html>
