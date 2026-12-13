@@ -608,6 +608,7 @@ onDOMReady(() => {
             const toggleUiBtn = document.getElementById('toggleUiBtn');
             if (toggleUiBtn) {
                 if (targetId === 'syncWatch') {
+                    autoLoadSyncPreset();
                     toggleUiBtn.classList.remove('disabled-ui');
                     toggleUiBtn.title = "啟動純淨同步觀看模式 (隱藏 UI)";
                 } else {
@@ -865,6 +866,7 @@ function createOnlineTabManager(prefix, defaultUrl, sectionId, options = {}) {
     let firstCatalogPage = null;
     let rankPeriod = '';            // '', 'year', 'month', 'week'
     let favoriteCatalog = null;
+    let lastSourceNotice = '';
 
 
     // Load custom home URL if it is the home tab
@@ -959,7 +961,7 @@ function createOnlineTabManager(prefix, defaultUrl, sectionId, options = {}) {
         if (next) next.disabled = currentPage >= totalPages;
     }
 
-    function renderTabVideos(videos) {
+    function renderTabVideos(videos, emptyText = '找不到符合條件的影片') {
         const grid = $('Grid');
         if (!grid) return;
         grid.innerHTML = '';
@@ -977,7 +979,10 @@ function createOnlineTabManager(prefix, defaultUrl, sectionId, options = {}) {
         }
 
         if (!filteredVideos || filteredVideos.length === 0) {
-            grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:3rem;color:#94a3b8;">找不到符合條件的影片</div>';
+            const empty = document.createElement('div');
+            empty.style.cssText = 'grid-column:1/-1;text-align:center;padding:3rem;color:#94a3b8;';
+            empty.textContent = emptyText;
+            grid.replaceChildren(empty);
             updatePagination();
             return;
         }
@@ -1067,7 +1072,11 @@ function createOnlineTabManager(prefix, defaultUrl, sectionId, options = {}) {
                 }
                 currentPage = res.current_page || page;
                 totalPages  = res.total_pages  || 1;
-                renderTabVideos(res.videos);
+                if (res.notice && lastSourceNotice !== res.notice) {
+                    lastSourceNotice = res.notice;
+                    showToast(res.notice);
+                }
+                renderTabVideos(res.videos, res.notice || '找不到符合條件的影片');
             } else {
                 renderTabVideos([]);
             }
@@ -1282,6 +1291,9 @@ function createOnlineTabManager(prefix, defaultUrl, sectionId, options = {}) {
             if (res && res.videos) {
                 if (res.videos.length) firstCatalogPage = {url: baseUrl, rows: res.videos};
                 if (favoriteActive || isLoading || isSearchActive || isDateFiltered || rankPeriod) return;
+                // An empty or fallback result is not kept: opening the tab fetches again, which
+                // shows the source notice and picks 123av up again once it answers.
+                if (!res.videos.length || res.notice) return;
                 preloadedData = res;
                 preloadDone   = true;
                 totalPages    = res.total_pages || 1;
@@ -2188,7 +2200,7 @@ async function cachedEmbedUrl(url, code) {
     return resolved;
 }
 
-async function addToSyncWatch(videoOrUrl, targetPaneId = null) {
+async function addToSyncWatch(videoOrUrl, targetPaneId = null, options = {}) {
     let url = typeof videoOrUrl === 'object' ? videoOrUrl.url : videoOrUrl;
     let videoObj = typeof videoOrUrl === 'object' ? videoOrUrl : null;
     
@@ -2205,6 +2217,7 @@ async function addToSyncWatch(videoOrUrl, targetPaneId = null) {
         const code = videoObj ? videoObj.code : null;
         playerUrl = await cachedEmbedUrl(url, code);
     }
+    if (options.isStale && options.isStale()) return;
     if (!(videoObj && videoObj.is_local) && playerUrl && !playerUrl.includes('muted=')) {
         playerUrl += (playerUrl.includes('?') ? '&' : '?') + 'muted=1';
     }
@@ -5371,8 +5384,13 @@ const SYNC_PRESET_NAME_MAX = 12;
 const SYNC_PRESET_FIELDS = ['url', 'code', 'title', 'japanese_title', 'actress', 'img', 'cover', 'type',
                             'platform', 'is_local', 'file_path', 'upload_date'];
 let syncPresets = {version: 3, active: 'default', order: [...SYNC_PRESET_BASE], names: {A: 'A', B: 'B', C: 'C'}, slots: {}};
-const syncPresetMemory = {};
-let syncPresetBusy = false;
+// The unsaved "預設" content of this session, and the generation of the newest preset load:
+// a newer click always wins, older loads stop adding panes.
+let syncPresetScratch = null;
+let syncPresetLoadGen = 0;
+let syncPresetLoading = '';
+let syncPresetsReady = false;
+let syncPresetAutoLoaded = false;
 
 function syncPresetLabel(slot) {
     return slot === 'default' ? '預設' : (syncPresets.names[slot] || slot);
@@ -5427,8 +5445,15 @@ function migrateSyncPresetState(state) {
     return {version: 2, count, panes};
 }
 
-function persistSyncPresets() {
-    try { window.pywebview?.api?.set_ui_setting?.('sync_presets', syncPresets); } catch (e) {}
+async function persistSyncPresets() {
+    try {
+        const ok = await window.pywebview?.api?.set_ui_setting?.('sync_presets', syncPresets);
+        if (ok === false) throw new Error('rejected');
+        return true;
+    } catch (e) {
+        showToast('組合存檔寫入失敗，請確認 JApp 資料夾可以寫入');
+        return false;
+    }
 }
 
 // Returns the cleaned name, or null (with a toast) when it is empty or already used by another group.
@@ -5494,6 +5519,7 @@ function paintSyncPresetBar() {
     document.querySelectorAll('#syncPresetSlots .preset-slot').forEach(btn => {
         const slot = btn.dataset.slot;
         btn.classList.toggle('active', slot === syncPresets.active);
+        btn.classList.toggle('loading', slot === syncPresetLoading);
         btn.classList.toggle('saved', slot === 'default' || !!syncPresets.slots[slot]);
     });
     const add = document.getElementById('syncPresetAddBtn');
@@ -5505,9 +5531,12 @@ function paintSyncPresetBar() {
     const hint = document.getElementById('syncPresetHint');
     if (hint) {
         const slot = syncPresets.active;
-        hint.textContent = slot === 'default'
-            ? '「預設」不會被儲存；按「儲存組合」選擇要存到哪一組'
-            : (syncPresets.slots[slot] ? `「${syncPresetLabel(slot)}」已儲存 ${savedPresetText(slot)}` : `「${syncPresetLabel(slot)}」尚未儲存`);
+        const savedCount = syncPresets.order.filter(id => syncPresets.slots[id]).length;
+        hint.textContent = syncPresetLoading
+            ? `正在載入「${syncPresetLabel(syncPresetLoading)}」...`
+            : (slot === 'default'
+                ? `「預設」不會被儲存；按「儲存組合」選擇要存到哪一組（已有 ${savedCount} 組存檔）`
+                : (syncPresets.slots[slot] ? `目前：「${syncPresetLabel(slot)}」已儲存 ${savedPresetText(slot)}` : `目前：「${syncPresetLabel(slot)}」尚未儲存`));
     }
 }
 
@@ -5552,8 +5581,12 @@ function restorePaneVolume(paneId, item) {
     }, 500);
 }
 
-async function loadSyncState(state) {
+// Loads a saved layout into the panes. Returns {loaded, missing, stale}.
+async function loadSyncState(state, gen = ++syncPresetLoadGen) {
+    const stale = () => gen !== syncPresetLoadGen;
     window.__syncPresetRestoring = true;
+    let loaded = 0;
+    let missing = 0;
     try {
         const count = Math.min(9, Math.max(1, parseInt(state?.count) || paneCount));
         for (let i = 0; i < 9; i++) {
@@ -5563,11 +5596,10 @@ async function loadSyncState(state) {
         setSyncGridSlots(String(count));
         try { localStorage.setItem('sync_slots', String(count)); } catch (e) {}
         const items = (state?.panes || []).slice(0, count);
-        let missing = 0;
         // Load every pane at once: each one waits on the backend (embed URL, local file), and doing
         // them one after another made switching presets take the sum of all those waits.
         await Promise.all(items.map(async (item, i) => {
-            if (!item) return;
+            if (!item || stale()) return;
             const paneId = `sync-pane-${i}`;
             try {
                 let video = {...item};
@@ -5576,50 +5608,87 @@ async function loadSyncState(state) {
                     if (!prepared || !prepared.success) throw new Error('local file missing');
                     video = {...item, ...prepared};
                 }
-                await addToSyncWatch(video, paneId);
+                if (stale()) return;
+                await addToSyncWatch(video, paneId, {isStale: stale});
+                if (stale()) return;
                 const data = syncPanesData[paneId];
-                if (data && !item.is_local) data.sourceUrl = item.url;
-                if (data) restorePaneVolume(paneId, item);
+                if (!data) throw new Error('pane not created');
+                if (!item.is_local) data.sourceUrl = item.url;
+                restorePaneVolume(paneId, item);
+                loaded++;
             } catch (e) {
+                if (stale()) return;
                 missing++;
                 const pane = document.getElementById(paneId);
-                if (pane) pane.innerHTML = `<span class="pane-text">影片已無法載入：${String(item.code || item.title || '').replace(/[<>&"]/g, '')}</span>`;
+                if (pane) {
+                    const note = document.createElement('span');
+                    note.className = 'pane-text';
+                    note.textContent = `影片已無法載入：${item.code || item.title || ''}`;
+                    pane.replaceChildren(note);
+                }
             }
         }));
-        if (missing) showToast(`有 ${missing} 部影片已無法載入，該欄位保持空白`);
     } finally {
-        window.__syncPresetRestoring = false;
+        if (!stale()) window.__syncPresetRestoring = false;
+    }
+    return {loaded, missing, stale: stale()};
+}
+
+function presetVideoKeys(state) {
+    return JSON.stringify((state?.panes || []).map(item => item ? (item.file_path || item.url || '') : ''));
+}
+
+// Switching always loads what is saved for the group (or the session's "預設" scratch).
+// Unsaved changes of the group being left are kept in "預設" so nothing is lost silently.
+async function switchSyncPreset(slot, {quiet = false} = {}) {
+    if (!isSyncPresetSlot(slot)) return;
+    const current = syncPresets.active;
+    const live = snapshotSyncPanes();
+    if (!syncPresetLoading) {
+        if (current === 'default') {
+            syncPresetScratch = live;
+        } else if (live.panes.some(Boolean) && presetVideoKeys(live) !== presetVideoKeys(syncPresets.slots[current])) {
+            syncPresetScratch = live;
+            if (slot !== 'default') showToast(`「${syncPresetLabel(current)}」有未儲存的變更，已暫存到「預設」`);
+        }
+    }
+    const gen = ++syncPresetLoadGen;
+    syncPresets.active = slot;
+    syncPresetLoading = slot;
+    paintSyncPresetBar();
+    persistSyncPresets();
+    const state = slot === 'default' ? syncPresetScratch : syncPresets.slots[slot];
+    const label = syncPresetLabel(slot);
+    let result;
+    try {
+        result = await loadSyncState(state || {count: paneCount, panes: []}, gen);
+    } catch (e) {
+        result = {loaded: 0, missing: 0, stale: gen !== syncPresetLoadGen, error: e};
+    }
+    if (result.stale) return;
+    syncPresetLoading = '';
+    paintSyncPresetBar();
+    if (result.error) {
+        showToast(`載入「${label}」時發生錯誤：${result.error.message || result.error}`);
+    } else if (!state || !state.panes.some(Boolean)) {
+        if (!quiet) showToast(slot === 'default'
+            ? '已切換到「預設」：這裡的內容不會被儲存'
+            : `「${label}」還沒有儲存內容：載入影片後按「儲存組合」選它`);
+    } else if (result.missing) {
+        showToast(`已載入「${label}」：${result.loaded} 部成功，${result.missing} 部無法載入（欄位內有說明）`);
+    } else if (!quiet || result.loaded) {
+        showToast(`已載入「${label}」：${result.loaded} 部影片／${state.count} 欄`);
     }
 }
 
-async function switchSyncPreset(slot) {
-    if (syncPresetBusy || !isSyncPresetSlot(slot)) return;
-    const current = syncPresets.active;
-    if (slot === current) {
-        // Only reload the saved state when nothing has been loaded this session (e.g. right after start).
-        const live = snapshotSyncPanes();
-        if (live.panes.some(Boolean) || !syncPresets.slots[slot]) return;
-    }
-    syncPresetBusy = true;
-    try {
-        if (slot !== current) syncPresetMemory[current] = snapshotSyncPanes();
-        syncPresets.active = slot;
-        paintSyncPresetBar();
-        persistSyncPresets();
-        const state = syncPresetMemory[slot] || syncPresets.slots[slot];
-        if (state) {
-            await loadSyncState(state);
-            showToast(`已切換到「${syncPresetLabel(slot)}」`);
-        } else {
-            await loadSyncState({count: paneCount, panes: []});
-            showToast(slot === 'default'
-                ? '已切換到「預設」：這裡的內容不會被儲存'
-                : `「${syncPresetLabel(slot)}」尚未儲存：載入影片後按「儲存組合」選它`);
-        }
-    } finally {
-        syncPresetBusy = false;
-        paintSyncPresetBar();
-    }
+// First visit to the sync tab: open the group that was in use last time.
+function autoLoadSyncPreset() {
+    if (syncPresetAutoLoaded || !syncPresetsReady) return;
+    syncPresetAutoLoaded = true;
+    const slot = syncPresets.active;
+    if (slot === 'default' || !syncPresets.slots[slot]) return;
+    if (snapshotSyncPanes().panes.some(Boolean)) return;
+    switchSyncPreset(slot, {quiet: true});
 }
 
 function saveSyncPresetTo(slot) {
@@ -5627,11 +5696,11 @@ function saveSyncPresetTo(slot) {
     if (syncPresets.slots[slot] && !window.confirm(`「${syncPresetLabel(slot)}」已有儲存內容（${savedPresetText(slot)}），確定要覆寫嗎？`)) return;
     const state = snapshotSyncPanes();
     syncPresets.slots[slot] = state;
-    syncPresetMemory[slot] = state;
     syncPresets.active = slot;
-    persistSyncPresets();
     paintSyncPresetBar();
-    showToast(`已儲存到「${syncPresetLabel(slot)}」：${state.panes.filter(Boolean).length} 部影片／${state.count} 欄`);
+    persistSyncPresets().then(ok => {
+        if (ok) showToast(`已儲存到「${syncPresetLabel(slot)}」：${state.panes.filter(Boolean).length} 部影片／${state.count} 欄`);
+    });
 }
 
 function toggleSyncPresetSavePop(force) {
@@ -5667,7 +5736,6 @@ function deleteSyncPreset(slot) {
     syncPresets.order = syncPresets.order.filter(id => id !== slot);
     delete syncPresets.names[slot];
     delete syncPresets.slots[slot];
-    delete syncPresetMemory[slot];
     // The videos on screen stay; they now belong to the unsaved "預設" area.
     if (syncPresets.active === slot) syncPresets.active = 'default';
     persistSyncPresets();
@@ -5799,7 +5867,11 @@ async function initSyncPresets() {
             syncPresets = migrated.presets;
             if (migrated.changed) persistSyncPresets();
         }
-    } catch (e) {}
+    } catch (e) {
+        showToast('讀取同步組合存檔失敗：' + (e.message || e));
+    }
+    syncPresetsReady = true;
+    if (!document.getElementById('syncWatch')?.classList.contains('hidden-section')) autoLoadSyncPreset();
     document.getElementById('syncPresetSaveBtn')?.addEventListener('click', (e) => { e.stopPropagation(); toggleSyncPresetSavePop(); });
     document.getElementById('syncPresetSavePop')?.addEventListener('click', (e) => e.stopPropagation());
     document.getElementById('syncPresetAddBtn')?.addEventListener('click', addSyncPreset);

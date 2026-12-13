@@ -2045,6 +2045,74 @@ def fetch_metadata_info(ccode, api_instance=None, priority=0, only_cache=False):
         AVWIKI_CACHE[key] = fixed
     return fixed
 
+# 123av health: (checked_at, reachable). A failed check is trusted for 2 minutes so that every
+# sync pane and background job does not wait out its own timeout while the site is down.
+AV123_HEALTH = {'checked': 0.0, 'ok': True}
+AV123_HEALTH_LOCK = threading.Lock()
+AV123_DOWN_TTL = 120
+AV123_UP_TTL = 600
+
+
+def mark_av123_reachable(ok):
+    with AV123_HEALTH_LOCK:
+        AV123_HEALTH['checked'] = time.time()
+        AV123_HEALTH['ok'] = bool(ok)
+
+
+def av123_known_down():
+    with AV123_HEALTH_LOCK:
+        return not AV123_HEALTH['ok'] and time.time() - AV123_HEALTH['checked'] < AV123_DOWN_TTL
+
+
+def av123_reachable():
+    with AV123_HEALTH_LOCK:
+        age = time.time() - AV123_HEALTH['checked']
+        if age < (AV123_UP_TTL if AV123_HEALTH['ok'] else AV123_DOWN_TTL):
+            return AV123_HEALTH['ok']
+    ok = False
+    try:
+        req = urllib.request.Request('https://123av.com/tw', headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            ok = resp.status < 500
+    except urllib.error.HTTPError as error:
+        ok = error.code < 500
+    except Exception:
+        ok = False
+    mark_av123_reachable(ok)
+    return ok
+
+
+JAVMIX_FALLBACK = {
+    '/tw/new': 'https://javmix.tv/',
+    '/tw/censored': 'https://javmix.tv/video/',
+    '/tw/uncensored-leaked': 'https://javmix.tv/xvideo/',
+    '/tw/uncensored': 'https://javmix.tv/fc2ppv/',
+}
+
+
+def javmix_fallback_url(av123_url, page_num):
+    path = urllib.parse.urlparse(av123_url).path.rstrip('/')
+    base = JAVMIX_FALLBACK.get(path)
+    if not base:
+        return ''
+    return base if page_num <= 1 else f"{base}page/{page_num}/"
+
+
+def tidy_javmix_rows(rows):
+    """Javmix list titles carry the running time in front and the date at the end."""
+    for row in rows:
+        title = re.sub(r'^\d*min\.\s*', '', row.get('title') or '').strip()
+        date = row.get('upload_date') or ''
+        if date and title.endswith(date):
+            title = title[:-len(date)].strip()
+        row['title'] = title or row.get('code', '')
+        if not row.get('japanese_title') or re.match(r'^\d*min\.', row.get('japanese_title', '')):
+            row['japanese_title'] = row['title']
+        if not row.get('img') and row.get('cover'):
+            row['img'] = row['cover']
+    return rows
+
+
 # Results of detect_uncensored_leaked: code -> (checked_at, result or None).
 LEAKED_PROBE_CACHE = {}
 LEAKED_PROBE_LOCK = threading.Lock()
@@ -3380,8 +3448,23 @@ class Api:
         if key not in ('auto_preview', 'sync_presets', 'auto_update_check', 'skipped_update_version'):
             return False
         data = self.get_ui_settings()
+        if data.get(key) == value:
+            return True
         data[key] = value
         path = self._ui_settings_path()
+        if key == 'sync_presets' and os.path.isfile(path):
+            # Keep the last three versions of the file before changing saved presets.
+            backup_dir = os.path.join(os.path.dirname(path), '.backups')
+            try:
+                os.makedirs(backup_dir, exist_ok=True)
+                for i in (2, 1):
+                    older = os.path.join(backup_dir, f'UiSettings.json.bak{i}')
+                    if os.path.exists(older):
+                        os.replace(older, os.path.join(backup_dir, f'UiSettings.json.bak{i + 1}'))
+                import shutil
+                shutil.copy2(path, os.path.join(backup_dir, 'UiSettings.json.bak1'))
+            except OSError as error:
+                safe_print(f"UiSettings backup failed: {error}")
         with open(path + '.tmp', 'w', encoding='utf-8') as handle:
             json.dump(data, handle, ensure_ascii=False, indent=2)
         os.replace(path + '.tmp', path)
@@ -3719,12 +3802,30 @@ class Api:
             target_url = f"{clean_url}{connector}page={page_num}" if page_num > 1 else clean_url
             
             scraper = Av123Scraper(self)
-            success, html = scraper.fetch(target_url)
+            # While 123av is known to be down, go straight to the fallback instead of waiting.
+            success, html = (False, '') if av123_known_down() else scraper.fetch(target_url)
             if success:
                 res = scraper.parse_list(html, target_url)
-                self.enrich_videos_with_metadata(res.get("videos", []))
-                return res
-            return {"videos": [], "total_pages": 1, "current_page": page_num}
+                if res.get("videos"):
+                    mark_av123_reachable(True)
+                    self.enrich_videos_with_metadata(res.get("videos", []))
+                    return res
+            mark_av123_reachable(False)
+            # 123av sometimes stops answering (Cloudflare 522). Show the matching Javmix listing
+            # instead of an empty tab, and say so.
+            fallback = javmix_fallback_url(clean_url, page_num)
+            if fallback:
+                ok, jm_html = JavmixScraper(self).fetch(fallback)
+                if ok:
+                    res = JavmixScraper(self).parse_list(jm_html, fallback)
+                    videos = tidy_javmix_rows(res.get("videos", []))
+                    if videos:
+                        self.enrich_videos_with_metadata(videos)
+                        return {"videos": videos, "total_pages": res.get("total_pages") or page_num,
+                                "current_page": page_num, "source_fallback": "javmix",
+                                "notice": "123av 目前無法連線（站方伺服器沒有回應），暫時改用 Javmix 的列表"}
+            return {"videos": [], "total_pages": 1, "current_page": page_num, "error": "source_unreachable",
+                    "notice": "123av 目前無法連線（站方伺服器沒有回應），備用來源也沒有取得影片，請稍後再試"}
             
         elif "javmix.tv" in url:
             # We must map page_num to javmix's URL format
@@ -4950,6 +5051,8 @@ class Api:
         ccode = clean_code(code or '').upper()
         if not ccode or "FC2" in ccode:
             return None
+        if not av123_reachable():
+            return None  # 123av is down: skip the probe (not cached, so it runs again once the site is back)
         with LEAKED_PROBE_LOCK:
             hit = LEAKED_PROBE_CACHE.get(ccode)
             if hit and time.time() - hit[0] < (LEAKED_HIT_TTL if hit[1] else LEAKED_MISS_TTL):
