@@ -209,11 +209,10 @@ window.handleNativeVideoDrop = async function(filePaths) {
         let pane = document.getElementById(targetPaneId);
         if (!pane || pane.style.display === 'none') pane = null;
         if (!pane || !pane.classList.contains('empty-pane')) {
-            pane = Array.from({ length: paneCount }, (_, index) => document.getElementById(`sync-pane-${index}`))
-                .find(candidate => candidate && candidate.classList.contains('empty-pane'));
+            pane = findFreeSyncPane();
         }
         if (!pane) {
-            showToast('同步觀看欄位已滿，剩餘檔案未載入');
+            showToast(`同步觀看已達上限 ${SYNC_MAX_PANES} 欄，剩餘檔案未載入`);
             break;
         }
 
@@ -237,21 +236,52 @@ function setPanePlaybackState(paneId, state, detail = '') {
     if (data) data.playbackState = state;
 }
 
+// When the 123av player cannot play, switch that player to Javmix for the same code (checked
+// on the backend). Only the iframe changes: saved presets and favorites keep the original URL.
+async function tryPlaybackFallback(iframe, code, detail) {
+    if (!iframe || !/\/123av_proxy/.test(iframe.src) || iframe.dataset.fallbackTried === iframe.src) return false;
+    iframe.dataset.fallbackTried = iframe.src;
+    if (!window.pywebview?.api?.get_playback_fallback || !code || code === '影片') return false;
+    showToast(`[${code}] 123av 無法播放，正在尋找 Javmix 的同一部影片...`);
+    let res = null;
+    try { res = await window.pywebview.api.get_playback_fallback(code); } catch (e) {}
+    if (!iframe.isConnected) return true;
+    if (res && res.success && res.embed_url) {
+        const muted = /[?&]muted=1/.test(iframe.src);
+        let url = res.embed_url;
+        if (muted && !/[?&]muted=/.test(url)) url += (url.includes('?') ? '&' : '?') + 'muted=1';
+        iframe.dataset.fallbackTried = url;
+        iframe.src = url;
+        showToast(`[${code}] 123av 無法播放，已改用 Javmix 播放（組合與收藏不變）`);
+    } else {
+        showToast(`[${code}] 無法播放：123av ${detail || '串流載入失敗'}；${(res && res.reason) || '也沒有找到備用來源'}`);
+    }
+    return true;
+}
+
 window.addEventListener('message', event => {
     const message = event.data;
     if (!message || !['japp-playback-state', 'japp-playback-error'].includes(message.type)) return;
+    const state = message.state || (message.type === 'japp-playback-error' ? 'error' : 'loading');
     const pane = Array.from(document.querySelectorAll('.sync-pane')).find(item => {
         const iframe = item.querySelector('iframe');
         return iframe && iframe.contentWindow === event.source;
     });
-    if (!pane) return;
-    const state = message.state || (message.type === 'japp-playback-error' ? 'error' : 'loading');
+    if (!pane) {
+        const main = document.getElementById('videoPlayer');
+        if (state === 'error' && main && main.contentWindow === event.source) {
+            tryPlaybackFallback(main, message.code, message.detail);
+        }
+        return;
+    }
     setPanePlaybackState(pane.id, state, message.detail || '');
     if (state === 'error') {
         const data = syncPanesData[pane.id];
         const code = (data && data.videoCode) || message.code || '影片';
         const detail = message.detail || '串流載入失敗';
-        showToast(`[${code}] ${detail}`);
+        tryPlaybackFallback(pane.querySelector('iframe'), code, detail).then(handled => {
+            if (!handled) showToast(`[${code}] ${detail}`);
+        });
         if (window.pywebview && window.pywebview.api.debug_log) window.pywebview.api.debug_log(`[${code}] ${detail}`);
     }
 });
@@ -1778,6 +1808,26 @@ onDOMReady(() => {
     initSettingsHotkeys();
 });
 
+const SYNC_MAX_PANES = 9;
+let syncPaneGrewTo = 0;
+
+// The first empty visible pane. When every visible pane is in use, the grid grows one pane at a
+// time (up to 9) instead of refusing; returns null only when all 9 are in use.
+function findFreeSyncPane() {
+    for (let count = paneCount; count <= SYNC_MAX_PANES; count++) {
+        if (count > paneCount) {
+            setSyncGridSlots(String(count));
+            try { localStorage.setItem('sync_slots', String(count)); } catch (e) {}
+            syncPaneGrewTo = count;
+        }
+        for (let i = 0; i < paneCount; i++) {
+            const candidate = document.getElementById(`sync-pane-${i}`);
+            if (candidate && candidate.classList.contains('empty-pane')) return candidate;
+        }
+    }
+    return null;
+}
+
 function setSyncGridSlots(slots) {
     const grid = document.getElementById('syncGrid');
     if (!grid) return;
@@ -2223,16 +2273,7 @@ async function addToSyncWatch(videoOrUrl, targetPaneId = null, options = {}) {
     }
 
     let pane = targetPaneId ? document.getElementById(targetPaneId) : null;
-    if (!pane || pane.style.display === 'none') {
-        pane = null;
-        for (let i = 0; i < paneCount; i++) {
-            const candidate = document.getElementById(`sync-pane-${i}`);
-            if (candidate && candidate.classList.contains('empty-pane')) {
-                pane = candidate;
-                break;
-            }
-        }
-    }
+    if (!pane || pane.style.display === 'none') pane = findFreeSyncPane();
     
     if (pane) {
         if (!pane.classList.contains('empty-pane')) clearSyncPane(pane.id, true);
@@ -2252,9 +2293,12 @@ async function addToSyncWatch(videoOrUrl, targetPaneId = null, options = {}) {
 
         setupPaneControls(pane, playerUrl, videoObj, null, null, segState);
         if (syncPanesData[pane.id]) syncPanesData[pane.id].sourceUrl = url;
-        if (!window.__syncPresetRestoring) showToast("已加入同步觀看");
+        if (!window.__syncPresetRestoring) {
+            showToast(syncPaneGrewTo ? `已加入同步觀看，欄位自動增加為 ${syncPaneGrewTo} 欄` : "已加入同步觀看");
+        }
+        syncPaneGrewTo = 0;
     } else {
-        alert("同步觀看欄位已滿，請先清空現有欄位或增加同步欄位數量！");
+        showToast(`同步觀看已達上限 ${SYNC_MAX_PANES} 欄，請先清空一個欄位再加入`);
     }
 }
 
@@ -3700,6 +3744,7 @@ function createVideoCardElement(v, source = 'fav') {
         currentContextMenuVideo = v;
         currentContextMenuSource = source;
         const menu = document.getElementById('customContextMenu');
+        updateSubtitleMenuItem(v);
         
         const removeBtn = document.getElementById('menuRemoveFav');
         const addFavBtn = document.getElementById('menuAddFav');
@@ -5177,6 +5222,31 @@ async function initDownloadSettings() {
 
 const subtitleStatusLabels = {queued: '排隊', running: '生成中', done: '完成', error: '失敗', idle: '未生成'};
 
+// The context menu item names the video's subtitle state, so it is clear what clicking does.
+async function updateSubtitleMenuItem(video) {
+    const item = document.getElementById('menuGenerateSubtitle');
+    if (!item) return;
+    item.textContent = '生成 AI 字幕';
+    item.title = '';
+    const code = video && (video.code || video.raw);
+    if (!code || !window.pywebview?.api?.get_subtitle_status) return;
+    try {
+        const info = await window.pywebview.api.get_subtitle_status(code);
+        if (currentContextMenuVideo !== video || !info || !info.status) return;
+        if (info.status === 'done' || (info.languages || []).length) {
+            item.textContent = 'AI 字幕：已完成（點擊重新生成）';
+        } else if (info.status === 'running') {
+            item.textContent = `AI 字幕：生成中 ${info.progress || 0}%`;
+            item.title = info.stage || '';
+        } else if (info.status === 'queued') {
+            item.textContent = info.position ? `AI 字幕：排隊第 ${info.position} 部（點擊插隊）` : 'AI 字幕：排隊中（點擊插隊）';
+        } else if (info.status === 'error') {
+            item.textContent = 'AI 字幕：失敗（點擊重試）';
+            item.title = info.error || '';
+        }
+    } catch (e) {}
+}
+
 async function refreshSubtitleStatus() {
     const text = document.getElementById('subtitleStatusText');
     if (!text || !window.pywebview?.api?.get_subtitle_status) return;
@@ -5190,7 +5260,10 @@ async function refreshSubtitleStatus() {
         if (status.current && status.current_state) {
             line += '｜' + status.current + '：' + (status.current_state.stage || '處理中');
         }
-        text.textContent = line;
+        if (!status.settings?.enabled) line += '｜AI 字幕已關閉';
+        const errors = (status.recent_errors || []).map(item => `${item.code}：${item.error}`);
+        text.textContent = line + (errors.length ? '\n最近失敗：' + errors.join('；') : '');
+        text.style.whiteSpace = 'pre-line';
     } catch (error) {
         text.textContent = '無法取得字幕狀態';
     }

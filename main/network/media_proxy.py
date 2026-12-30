@@ -148,13 +148,21 @@ def player_html(url, muted=True, tracks=()):
         for index, (lang, label, src) in enumerate(tracks or ()))
     return f'''<!doctype html><html><head><meta charset="utf-8">
 <style>html,body,video{{width:100%;height:100%;margin:0;background:#000}}</style>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.6.7/hls.min.js"></script>
+<script src="/vendor/hls.min.js"></script>
 </head><body><video id="video" controls autoplay playsinline crossorigin{muted_attr}>{track_html}</video>
 <script>
 const video = document.getElementById('video');
 const url = {safe_url};
 if (url.endsWith('.m3u8') && window.Hls && Hls.isSupported()) {{
-    const hls = new Hls();
+    // Small sync panes start low with a short buffer; quality follows the pane size.
+    const small = window.innerWidth * window.innerHeight < 640 * 400;
+    const hls = new Hls({{capLevelToPlayerSize: true, startLevel: small ? 0 : -1,
+                         maxBufferLength: small ? 20 : 30, maxMaxBufferLength: small ? 40 : 600}});
+    window.addEventListener('resize', () => {{
+        const now = window.innerWidth * window.innerHeight < 640 * 400;
+        hls.config.maxBufferLength = now ? 20 : 30;
+        hls.config.maxMaxBufferLength = now ? 40 : 600;
+    }});
     hls.loadSource(url);
     hls.attachMedia(video);
 }} else {{

@@ -9,6 +9,7 @@ UAV-Downloader (Apache-2.0, https://github.com/Alos21750/UAV-Downloader).
 Only favorites get subtitles; removing a favorite deletes its subtitle files.
 """
 
+import atexit
 import hashlib
 import json
 import os
@@ -51,8 +52,29 @@ CUE_PAUSE_SECONDS = 1.2
 CUE_MIN_CHARS = 5
 FILLER_CUES = frozenset('はいえあんうおねほへ') | {'はい', 'うん', 'ああ', 'えっ', 'あっ', 'んっ', 'ん', 'うぅ', 'あぁ'}
 CUE_PUNCTUATION = '。！？!?…'
-ASR_BATCH = 8
+# Every sherpa-onnx run loads the 180 MB model first (about 6 s), so windows go in large batches.
+ASR_BATCH = 120
+RETRY_AFTER_SECONDS = 30 * 60
+AUDIO_PIECE_SECONDS = 600
+AUDIO_WORKERS = 4
+MAX_AUTO_RETRIES = 3
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+
+
+# ffmpeg downloads still running when JApp closes would keep going in the background.
+LIVE_PROCESSES = set()
+
+
+def _kill_live_processes():
+    for process in list(LIVE_PROCESSES):
+        try:
+            if process.poll() is None:
+                process.kill()
+        except OSError:
+            pass
+
+
+atexit.register(_kill_live_processes)
 
 
 class SubtitleError(RuntimeError):
@@ -239,11 +261,18 @@ class SubtitleManager:
         return dict(default) if isinstance(default, dict) else default
 
     def _save_state(self):
+        # Another program (antivirus, indexer, an editor) may hold state.json open for a moment;
+        # a failed save must not fail the subtitle job, the next update writes it again.
         with self.lock:
             temp = self.state_path + '.tmp'
-            with open(temp, 'w', encoding='utf-8') as handle:
-                json.dump(self.state, handle, ensure_ascii=False, indent=2)
-            os.replace(temp, self.state_path)
+            for attempt in range(5):
+                try:
+                    with open(temp, 'w', encoding='utf-8') as handle:
+                        json.dump(self.state, handle, ensure_ascii=False, indent=2)
+                    os.replace(temp, self.state_path)
+                    return
+                except OSError:
+                    time.sleep(0.1 * (attempt + 1))
 
     def get_settings(self):
         with self.lock:
@@ -307,7 +336,7 @@ class SubtitleManager:
                 pass
             except OSError as error:
                 print(f'Subtitle delete failed for {code}: {error}')
-        shutil.rmtree(os.path.join(self.subtitle_dir, '_work', re.sub(r'[^A-Za-z0-9_.-]', '_', code)), ignore_errors=True)
+        shutil.rmtree(self._work_dir(code), ignore_errors=True)
         self.state.pop(code, None)
 
     def retry(self, code):
@@ -316,7 +345,7 @@ class SubtitleManager:
             entry = self.state.get(code)
             if not entry:
                 return False
-            entry.update(status='queued', error='', progress=0, stage='', priority=time.time())
+            entry.update(status='queued', error='', progress=0, stage='', priority=time.time(), attempts=0)
             self._save_state()
         self.wake.set()
         return True
@@ -326,12 +355,23 @@ class SubtitleManager:
             if code:
                 entry = dict(self.state.get(clean_code(code).upper()) or {})
                 if entry:
-                    entry['languages'] = [lang for lang, path in self.paths(clean_code(code).upper()).items() if os.path.isfile(path)]
+                    key = clean_code(code).upper()
+                    entry['languages'] = [lang for lang, path in self.paths(key).items() if os.path.isfile(path)]
+                    if entry.get('status') == 'queued':
+                        ahead = [other for other, item in self.state.items() if item.get('status') == 'queued']
+                        manual = sorted((c for c in ahead if self.state[c].get('priority')), key=lambda c: self.state[c]['priority'])
+                        rest = sorted((c for c in ahead if not self.state[c].get('priority')),
+                                      key=lambda c: self.order.get(c, ('', float('-inf'))), reverse=True)
+                        order = manual + rest
+                        entry['position'] = order.index(key) + 1 if key in order else 0
                 return entry
             summary = {}
             for entry in self.state.values():
                 summary[entry.get('status', 'queued')] = summary.get(entry.get('status', 'queued'), 0) + 1
+            errors = sorted(((code, entry) for code, entry in self.state.items() if entry.get('status') == 'error'),
+                            key=lambda pair: pair[1].get('updated', 0), reverse=True)[:3]
             return {'settings': dict(self.settings), 'counts': summary, 'current': self.current,
+                    'recent_errors': [{'code': code, 'error': entry.get('error', '')} for code, entry in errors],
                     'current_state': dict(self.state.get(self.current) or {}) if self.current else None}
 
     def subtitle_vtt(self, code, lang='zh-TW'):
@@ -361,6 +401,12 @@ class SubtitleManager:
         with self.lock:
             if not self.settings.get('enabled') or not self.order:
                 return None  # wait for the first favorites sync so ordering is known
+            # Network failures (site down, timeouts) are tried again later, up to three times.
+            now = time.time()
+            for entry in self.state.values():
+                if (entry.get('status') == 'error' and entry.get('attempts', 0) < MAX_AUTO_RETRIES
+                        and now - entry.get('updated', 0) > RETRY_AFTER_SECONDS):
+                    entry.update(status='queued', stage='', progress=0)
             queued = [code for code, entry in self.state.items() if entry.get('status') == 'queued']
             if not queued:
                 return None
@@ -380,19 +426,25 @@ class SubtitleManager:
                 self.current = code
                 self.cancel_codes.discard(code)
                 url = self.state[code].get('url')
+            self._clean_other_work(code)
             try:
                 self._update(code, status='running', stage='準備中', progress=0, error='')
                 self._process(code, url)
-                self._update(code, status='done', stage='完成', progress=100, pipeline=PIPELINE_VERSION, priority=0)
+                self._update(code, status='done', stage='完成', progress=100, pipeline=PIPELINE_VERSION, priority=0, attempts=0)
             except SubtitleCancelled:
                 pass
             except Exception as error:
-                self._update(code, status='error', stage='', error=str(error)[:300], priority=0)
+                with self.lock:
+                    attempts = (self.state.get(code) or {}).get('attempts', 0) + 1
+                if attempts >= MAX_AUTO_RETRIES:
+                    shutil.rmtree(self._work_dir(code), ignore_errors=True)
+                self._update(code, status='error', stage='', error=str(error)[:300], priority=0, attempts=attempts)
             finally:
                 with self.lock:
                     self.current = None
                     if code in self.cancel_codes:
                         self.cancel_codes.discard(code)
+                        shutil.rmtree(self._work_dir(code), ignore_errors=True)
                         for path in self.paths(code).values():
                             if os.path.exists(path):
                                 os.remove(path)
@@ -411,10 +463,16 @@ class SubtitleManager:
             if code:
                 self._update(code, stage='下載 AI 模型')
             part = archive + '.part'
+            try:
+                os.makedirs(downloads, exist_ok=True)
+            except OSError as error:
+                raise SubtitleError(f'無法建立模型資料夾：{error}') from error
             done = os.path.getsize(part) if os.path.exists(part) else 0
             request = urllib.request.Request(PACK_RELEASE + pack['file'], headers={
                 'User-Agent': 'JApp', 'Range': f'bytes={done}-'} if done else {'User-Agent': 'JApp'})
             with urllib.request.urlopen(request, timeout=60) as response, open(part, 'ab' if done and response.status == 206 else 'wb') as handle:
+                received = done if response.status == 206 else 0
+                last_report = 0
                 while True:
                     if code:
                         self._check(code)
@@ -422,6 +480,10 @@ class SubtitleManager:
                     if not chunk:
                         break
                     handle.write(chunk)
+                    received += len(chunk)
+                    if code and time.time() - last_report > 2:
+                        last_report = time.time()
+                        self._update(code, stage=f'下載 AI 模型 {received * 100 // pack["size"]}%（{received >> 20}/{pack["size"] >> 20} MB）')
             os.replace(part, archive)
         digest = hashlib.sha256()
         with open(archive, 'rb') as handle:
@@ -444,36 +506,55 @@ class SubtitleManager:
         return root
 
     # ----- pipeline ----------------------------------------------------
+    def _clean_other_work(self, code):
+        """Keep the temporary audio of the video being made only, so leftovers of interrupted or
+        failed videos never pile up (a 2-hour video needs about 450 MB while it is processed)."""
+        root = os.path.join(self.subtitle_dir, '_work')
+        keep = os.path.basename(self._work_dir(code))
+        try:
+            names = os.listdir(root)
+        except OSError:
+            return
+        for name in names:
+            if name != keep:
+                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+
+    def _work_dir(self, code):
+        return os.path.join(self.subtitle_dir, '_work', re.sub(r'[^A-Za-z0-9_.-]', '_', code))
+
     def _process(self, code, url):
         ffmpeg = shutil.which('ffmpeg')
         if not ffmpeg:
             raise SubtitleError('找不到 ffmpeg，請先安裝 ffmpeg 並加入 PATH。')
         paths = self.paths(code)
-        work = os.path.join(self.subtitle_dir, '_work', re.sub(r'[^A-Za-z0-9_.-]', '_', code))
-        shutil.rmtree(work, ignore_errors=True)
+        # The work folder survives a restart: finished audio pieces are reused, so closing JApp
+        # in the middle of a long video does not start the download over.
+        work = self._work_dir(code)
         os.makedirs(work, exist_ok=True)
-        try:
-            asr_root = self.ensure_pack('asr', code)
-            self._check(code)
-            if not os.path.isfile(paths['ja']):
-                audio = os.path.join(work, 'audio.wav')
+        asr_root = self.ensure_pack('asr', code)
+        self._check(code)
+        if not os.path.isfile(paths['ja']):
+            # Only a fully joined download gets this name (1.4.4 and older left a partial audio.wav).
+            audio = os.path.join(work, 'audio-complete.wav')
+            if not os.path.isfile(audio):
                 self._extract_audio(code, ffmpeg, url, audio)
-                cues = self._recognize(code, asr_root, audio, work)
-                if not cues:
-                    raise SubtitleError('沒有辨識到日語語音。')
-                write_srt(paths['ja'], cues)
-            if self.settings.get('chinese') and not os.path.isfile(paths['zh-TW']):
-                translation_root = self.ensure_pack('translation', code)
-                cues = read_srt(paths['ja'])
-                self._update(code, stage='翻譯繁中', progress=85)
-                texts = self._translate(code, translation_root, [text for _, _, text in cues])
-                write_srt(paths['zh-TW'], [(start, end, text or source) for (start, end, source), text in zip(cues, texts)])
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
+            self._update(code, stage='辨識日語', progress=40)
+            islands = os.path.join(work, 'islands')
+            shutil.rmtree(islands, ignore_errors=True)
+            os.makedirs(islands)
+            cues = self._recognize(code, asr_root, audio, islands)
+            if not cues:
+                raise SubtitleError('沒有辨識到日語語音。')
+            write_srt(paths['ja'], cues)
+        if self.settings.get('chinese') and not os.path.isfile(paths['zh-TW']):
+            translation_root = self.ensure_pack('translation', code)
+            cues = read_srt(paths['ja'])
+            self._update(code, stage='翻譯繁中', progress=85)
+            texts = self._translate(code, translation_root, [text for _, _, text in cues])
+            write_srt(paths['zh-TW'], [(start, end, text or source) for (start, end, source), text in zip(cues, texts)])
+        shutil.rmtree(work, ignore_errors=True)
 
-    def _extract_audio(self, code, ffmpeg, url, target, limit_seconds=None):
-        self._update(code, stage='取得音訊', progress=2)
-        media_url, headers = self.resolve_stream(url)
+    def _ffmpeg_input(self, ffmpeg, media_url, headers):
         header_text = ''.join(f'{key}: {value}\r\n' for key, value in (headers or {}).items() if key.lower() != 'user-agent')
         command = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
                    '-user_agent', (headers or {}).get('User-Agent') or 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36']
@@ -481,25 +562,106 @@ class SubtitleManager:
             command += ['-headers', header_text]
         # 123av-style CDNs disguise HLS segments with non-media extensions (.css, .jpg).
         # -reconnect* flags make ffmpeg hang on these HLS streams; rely on rw_timeout instead.
-        command += ['-rw_timeout', '30000000', '-extension_picky', '0', '-i', media_url]
-        if limit_seconds:
-            command += ['-t', str(limit_seconds)]
-        command += ['-vn', '-ac', '1', '-ar', str(SAMPLE_RATE), '-c:a', 'pcm_s16le', target]
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+        return command + ['-rw_timeout', '30000000', '-extension_picky', '0']
+
+    def _probe_duration(self, ffmpeg, media_url, headers):
+        ffprobe = shutil.which('ffprobe') or os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe')
+        if not os.path.isfile(ffprobe):
+            return 0.0
+        command = [part for part in self._ffmpeg_input(ffprobe, media_url, headers) if part != '-y']
+        command += ['-show_entries', 'format=duration', '-of', 'csv=p=0', media_url]
         try:
-            while process.poll() is None:
+            result = subprocess.run(command, capture_output=True, timeout=60, creationflags=NO_WINDOW)
+            return float(result.stdout.decode('ascii', errors='ignore').strip() or 0)
+        except (subprocess.SubprocessError, ValueError, OSError):
+            return 0.0
+
+    def _extract_audio(self, code, ffmpeg, url, target, limit_seconds=None):
+        """Download the audio as 16 kHz mono WAV. With a known length the video is fetched as
+        ten-minute pieces by four ffmpeg processes at once (about four times faster than one
+        stream); finished pieces are kept so an interrupted download resumes."""
+        self._update(code, stage='取得影片串流', progress=2)
+        try:
+            media_url, headers = self.resolve_stream(url)
+        except Exception as error:
+            raise SubtitleError(f'無法取得影片串流：{error}') from error
+        work = os.path.dirname(target)
+        duration = 0.0 if limit_seconds else self._probe_duration(ffmpeg, media_url, headers)
+        if duration > AUDIO_PIECE_SECONDS * 1.5:
+            pieces = [(index * AUDIO_PIECE_SECONDS, min(AUDIO_PIECE_SECONDS, duration - index * AUDIO_PIECE_SECONDS))
+                      for index in range(int(-(-duration // AUDIO_PIECE_SECONDS)))]
+        else:
+            pieces = [(0, limit_seconds or 0)]
+        names = [os.path.join(work, f'piece-{index:03d}.wav') for index in range(len(pieces))]
+        pending = [index for index, name in enumerate(names) if not os.path.isfile(name)]
+        errors = {}
+        running = {}
+        attempts = {}
+        try:
+            while pending or running:
                 self._check(code)
+                while pending and len(running) < AUDIO_WORKERS:
+                    index = pending.pop(0)
+                    start, length = pieces[index]
+                    part = names[index] + '.part.wav'
+                    command = self._ffmpeg_input(ffmpeg, media_url, headers)
+                    if start:
+                        command += ['-ss', str(start)]
+                    command += ['-i', media_url]
+                    if length:
+                        command += ['-t', str(length)]
+                    command += ['-vn', '-ac', '1', '-ar', str(SAMPLE_RATE), '-c:a', 'pcm_s16le', part]
+                    attempts[index] = attempts.get(index, 0) + 1
+                    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+                    LIVE_PROCESSES.add(process)
+                    running[index] = (process, part)
                 time.sleep(1)
-                size = os.path.getsize(target) if os.path.exists(target) else 0
-                minutes = size / (SAMPLE_RATE * 2 * 60)
-                self._update(code, stage=f'取得音訊 {minutes:.0f} 分鐘', progress=min(40, 2 + int(minutes / 3)))
+                for index, (process, part) in list(running.items()):
+                    if process.poll() is None:
+                        continue
+                    del running[index]
+                    LIVE_PROCESSES.discard(process)
+                    error = (process.stderr.read() or b'').decode('utf-8', errors='ignore').strip()[-300:]
+                    expected = pieces[index][1]
+                    size = os.path.getsize(part) if os.path.exists(part) else 0
+                    complete = process.returncode == 0 and size > SAMPLE_RATE * 2 and (
+                        not expected or size >= (expected - 5) * SAMPLE_RATE * 2)
+                    if complete:
+                        os.replace(part, names[index])
+                    elif attempts[index] < 3:
+                        pending.append(index)
+                    else:
+                        errors[index] = error or f'結束碼 {process.returncode}'
+                done = sum(os.path.isfile(name) for name in names)
+                fetched = sum(os.path.getsize(part) for _, part in running.values() if os.path.exists(part))
+                minutes = (sum(os.path.getsize(name) for name in names if os.path.isfile(name)) + fetched) / (SAMPLE_RATE * 2 * 60)
+                total = f' / {duration / 60:.0f}' if duration else ''
+                self._update(code, stage=f'取得音訊 {minutes:.0f}{total} 分鐘', progress=min(40, 2 + int(38 * done / len(names))) if len(names) > 1 else min(40, 2 + int(minutes / 3)))
+                if errors:
+                    break
         finally:
-            if process.poll() is None:
-                process.kill()
-        error = (process.stderr.read() or b'').decode('utf-8', errors='ignore')[-300:]
-        if process.returncode != 0 or not os.path.isfile(target) or os.path.getsize(target) < SAMPLE_RATE * 2:
-            raise SubtitleError(f'無法取得影片音訊：{error.strip() or process.returncode}')
+            for process, part in running.values():
+                if process.poll() is None:
+                    process.kill()
+                LIVE_PROCESSES.discard(process)
+        if errors:
+            raise SubtitleError(f'無法取得影片音訊：{next(iter(errors.values()))}')
+        # Join the pieces into one WAV.
+        temp = target + '.part'
+        with wave.open(temp, 'wb') as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(SAMPLE_RATE)
+            for name in names:
+                with wave.open(name, 'rb') as piece:
+                    output.writeframes(piece.readframes(piece.getnframes()))
+        if os.path.getsize(temp) < SAMPLE_RATE * 2:
+            os.remove(temp)
+            raise SubtitleError('無法取得影片音訊：下載到的音訊是空的')
+        os.replace(temp, target)
+        for name in names:
+            os.remove(name)
 
     def _recognize(self, code, asr_root, audio, work):
         import numpy as np
@@ -519,7 +681,10 @@ class SubtitleManager:
             names.append(name)
         model = os.path.join(asr_root, 'model')
         runtime = os.path.join(asr_root, 'runtime', 'sherpa-onnx-offline.exe')
-        threads = max(1, min(8, (os.cpu_count() or 4) - 1))
+        # Several recognizer processes run side by side on machines with many cores.
+        cpus = os.cpu_count() or 4
+        workers = max(1, min(3, cpus // 8))
+        threads = max(1, min(8, (cpus - 1) // workers))
         base = [runtime, f'--tokens={os.path.join(model, "tokens.txt")}',
                 f'--encoder={os.path.join(model, "encoder-epoch-99-avg-1.int8.onnx")}',
                 f'--decoder={os.path.join(model, "decoder-epoch-99-avg-1.onnx")}',
@@ -527,21 +692,54 @@ class SubtitleManager:
                 f'--num-threads={threads}', '--decoding-method=greedy_search', '--provider=cpu',
                 '--debug=false', f'--sample-rate={SAMPLE_RATE}', '--feat-dim=80', '--dither=0']
         cues = []
-        for start in range(0, len(names), ASR_BATCH):
+        skipped = 0
+        last_error = ''
+
+        def run_batch(batch):
+            result = subprocess.run(base + batch, cwd=work, capture_output=True, timeout=1800,
+                                    creationflags=NO_WINDOW)
+            lines = [line for line in result.stdout.decode('utf-8', errors='ignore').splitlines() if line.strip().startswith('{')]
+            if result.returncode != 0 or len(lines) != len(batch):
+                tail = result.stderr.decode('utf-8', errors='ignore').strip().splitlines()[-1:] or [f'結束碼 {result.returncode}']
+                return None, tail[0][:200]
+            return [json.loads(line) for line in lines], ''
+
+        def run_window_batch(start):
+            nonlocal skipped, last_error
             self._check(code)
             batch = names[start:start + ASR_BATCH]
-            result = subprocess.run(base + batch, cwd=work, capture_output=True, timeout=600,
-                                    creationflags=NO_WINDOW)
-            if result.returncode != 0:
-                raise SubtitleError('語音辨識程式執行失敗。')
-            lines = [line for line in result.stdout.decode('utf-8', errors='ignore').splitlines() if line.strip().startswith('{')]
-            if len(lines) != len(batch):
-                raise SubtitleError('語音辨識回傳數量不符。')
-            for offset_index, line in enumerate(lines):
-                begin = windows[start + offset_index][0]
-                cues.extend(cues_from_tokens(begin, json.loads(line)))
-            done = min(len(names), start + len(batch))
-            self._update(code, stage=f'辨識日語 {done}/{len(names)}', progress=40 + int(done * 45 / len(names)))
+            payloads, error = run_batch(batch)
+            if payloads is None:
+                # One bad window must not fail the whole video: redo this batch one window at a time.
+                payloads = []
+                for name in batch:
+                    self._check(code)
+                    single, error = run_batch([name])
+                    if single is None:
+                        skipped += 1
+                        last_error = error
+                        payloads.append({})
+                    else:
+                        payloads.append(single[0])
+            return start, payloads
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        finished = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            jobs = [pool.submit(run_window_batch, start) for start in range(0, len(names), ASR_BATCH)]
+            try:
+                for job in as_completed(jobs):
+                    start, payloads = job.result()
+                    for offset_index, payload in enumerate(payloads):
+                        cues.extend(cues_from_tokens(windows[start + offset_index][0], payload))
+                    finished += len(payloads)
+                    self._update(code, stage=f'辨識日語 {finished}/{len(names)}', progress=40 + int(finished * 45 / len(names)))
+            except BaseException:
+                for job in jobs:
+                    job.cancel()
+                raise
+        if skipped and skipped >= len(names):
+            raise SubtitleError(f'語音辨識程式執行失敗：{last_error}')
         return tidy_cues(cues)
 
     def _translate(self, code, root, texts):

@@ -29,11 +29,12 @@ from network.http_client import fetch_html_content, check_url_alive, fetch_image
 from download_manager import DownloadManager
 from network.media_proxy import player_html, register_media, serve_media
 from network.player_volume import PLAYER_VOLUME_JS
+from network.player_subtitles import PLAYER_SUBTITLES_JS
 from network.media_preview import preview_target, serve_file as serve_preview_file
 from scrapers.media_sites import ROOTS as PUBLIC_MEDIA_SITES, identify as identify_media_site
 from scrapers.media_sites import page_id as media_page_id, resolve_media, search_site
 from scrapers.media_sites import LISTINGS as MEDIA_LISTINGS, list_site as list_media_site, fetch_cover as fetch_media_cover
-from subtitles import SubtitleManager
+from subtitles import SubtitleManager, _kill_live_processes as kill_subtitle_processes
 from download_library import DownloadLibrary, parse_filename
 
 SUBTITLE_LABELS = {'zh-TW': '繁中 (AI)', 'ja': '日文 (AI)'}
@@ -302,8 +303,30 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
 
+            if parsed_path.path.startswith('/vendor/'):
+                # Player libraries ship with JApp (pinned versions, see THIRD_PARTY_NOTICES.md),
+                # so the players work without reaching an outside CDN.
+                name = parsed_path.path[len('/vendor/'):]
+                types = {'hls.min.js': 'application/javascript; charset=utf-8',
+                         'plyr.polyfilled.min.js': 'application/javascript; charset=utf-8',
+                         'plyr.min.css': 'text/css; charset=utf-8', 'plyr.svg': 'image/svg+xml'}
+                path = os.path.join(get_resource_path(), 'vendor', name)
+                if name not in types or not os.path.isfile(path):
+                    self.send_error(404)
+                    return
+                with open(path, 'rb') as handle:
+                    payload = handle.read()
+                self.send_response(200)
+                self.send_header('Content-Type', types[name])
+                self.send_header('Content-Length', str(len(payload)))
+                self.send_header('Cache-Control', 'max-age=86400')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
             if parsed_path.path == '/player_volume.js':
-                payload = PLAYER_VOLUME_JS.encode('utf-8')
+                payload = (PLAYER_VOLUME_JS + PLAYER_SUBTITLES_JS).encode('utf-8')
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/javascript; charset=utf-8')
                 self.send_header('Content-Length', str(len(payload)))
@@ -350,6 +373,21 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
                 self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(len(payload)))
                 self.send_header('Cache-Control', 'max-age=86400')
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            if parsed_path.path == '/subtitle_list':
+                manager = getattr(GLOBAL_API, 'subtitle_manager', None)
+                code = qs.get('code', [''])[0]
+                info = manager.status(code) if manager and code else {}
+                info = {key: info.get(key) for key in ('status', 'stage', 'progress', 'error', 'position')}
+                info['languages'] = [{'lang': lang, 'label': label, 'src': src} for lang, label, src in subtitle_tracks(code)]
+                payload = json.dumps(info, ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_header('Content-Length', str(len(payload)))
+                self.send_header('Cache-Control', 'no-store')
                 self.end_headers()
                 self.wfile.write(payload)
                 return
@@ -795,7 +833,10 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
                                 req_s_page = urllib.request.Request(s_url, headers=headers)
                                 with urllib.request.urlopen(req_s_page, timeout=8) as resp_sp:
                                     sp_html = resp_sp.read().decode('utf-8', errors='ignore')
-                                m_first_v = re.search(r'href=["\'](/tw/v/[^"\']+)["\']', sp_html)
+                                # Only take a search result for the same code; the first result can be another video.
+                                want = re.sub(r'[^a-z0-9]', '', (video_code if video_code != '未知番號' else raw_k).lower())
+                                m_first_v = next((m for m in re.finditer(r'href=["\'](/tw/v/[^"\']+)["\']', sp_html)
+                                                  if want and want in re.sub(r'[^a-z0-9]', '', m.group(1).lower())), None)
                                 if m_first_v:
                                     alt_url = "https://123av.com" + m_first_v.group(1)
                                     req_alt = urllib.request.Request(alt_url, headers=headers)
@@ -863,9 +904,9 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
 <head>
     <meta charset="utf-8">
     <title>123AV Player</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/plyr/3.7.8/plyr.min.css">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.6.7/hls.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/plyr/3.7.8/plyr.polyfilled.min.js"></script>
+    <link rel="stylesheet" href="http://127.0.0.1:{proxy_port}/vendor/plyr.min.css">
+    <script src="http://127.0.0.1:{proxy_port}/vendor/hls.min.js"></script>
+    <script src="http://127.0.0.1:{proxy_port}/vendor/plyr.polyfilled.min.js"></script>
     <style>
         * {{ margin:0; padding:0; box-sizing:border-box; }}
         html, body {{ width:100%; height:100%; background:#000; overflow:hidden; }}
@@ -918,17 +959,38 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
         
         const plyrOptions = {{
             muted: {default_muted_js},
-            controls: ['play-large', 'rewind', 'play', 'fast-forward', 'progress', 'current-time', 'duration', 'mute', 'settings', 'pip', 'fullscreen'],
+            controls: ['play-large', 'rewind', 'play', 'fast-forward', 'progress', 'current-time', 'duration', 'mute', 'captions', 'settings', 'pip', 'fullscreen'],
             speed: {{ selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] }},
             previewThumbnails: {{ enabled: Boolean(vttSrc), src: vttSrc }},
-            captions: {{ active: true, language: 'zh-TW', update: true }}
+            captions: {{ active: true, language: 'zh-TW', update: true }},
+            iconUrl: 'http://127.0.0.1:{proxy_port}/vendor/plyr.svg',
+            blankVideo: ''
         }};
 
+        // In a small sync pane (5 or more panes) start at the lowest quality with a short buffer;
+        // capLevelToPlayerSize raises quality again when the pane gets bigger.
+        const smallPane = () => window.innerWidth * window.innerHeight < 640 * 400;
+        const bufferFor = () => smallPane() ? [20, 40] : [60, 120];
+        // AI subtitles: Plyr leaves captions off unless a track is picked, so pick the first one
+        // (zh-TW when it exists) once the player is ready.
+        function startPlyr() {{
+            const player = new Plyr(video, plyrOptions);
+            window.__jappPlyr = player;
+            player.on('ready', () => {{
+                if (video.textTracks.length) {{
+                    player.currentTrack = 0;
+                    player.toggleCaptions(true);
+                }}
+            }});
+            return player;
+        }}
         if (Hls.isSupported()) {{
             hls = new Hls({{
                 autoStartLoad: true,
-                maxBufferLength: 60,
-                maxMaxBufferLength: 120,
+                capLevelToPlayerSize: true,
+                startLevel: smallPane() ? 0 : -1,
+                maxBufferLength: bufferFor()[0],
+                maxMaxBufferLength: bufferFor()[1],
                 enableWorker: true,
                 manifestLoadingMaxRetry: 2,
                 levelLoadingMaxRetry: 2,
@@ -936,11 +998,16 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
             }});
             hls.loadSource(streamSrc);
             hls.attachMedia(video);
+            window.addEventListener('resize', () => {{
+                const [length, max] = bufferFor();
+                hls.config.maxBufferLength = length;
+                hls.config.maxMaxBufferLength = max;
+            }});
             hls.on(Hls.Events.MANIFEST_PARSED, () => {{
                 manifestReady = true;
                 errorPanel.classList.remove('visible');
                 reportState('ready', 'HLS manifest 已載入');
-                new Plyr(video, plyrOptions);
+                startPlyr();
             }});
             hls.on(Hls.Events.ERROR, (_event, data) => {{
                 if (!data.fatal) return;
@@ -961,7 +1028,7 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
             }});
         }} else if (video.canPlayType('application/vnd.apple.mpegurl')) {{
             video.src = streamSrc;
-            new Plyr(video, plyrOptions);
+            startPlyr();
         }} else {{
             showStreamError('此 WebView 不支援 HLS 播放');
         }}
@@ -1010,10 +1077,20 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
                         self.wfile.write(encoded)
                         return
                     else:
-                        safe_print(f"[123av Proxy] Resolver unavailable; opening source page in WebView: {target_url}")
-                        self.send_response(302)
-                        self.send_header('Location', target_url)
+                        # 123av gave nothing playable: report it so JApp can switch to Javmix.
+                        safe_print(f"[123av Proxy] Resolver unavailable: {target_url}")
+                        detail = '頁面無法開啟（站方沒有回應）' if not p_html else '沒有提供可播放的串流'
+                        error_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{{margin:0;height:100%;background:#000;color:#e2e8f0;font:14px/1.6 sans-serif;display:flex;align-items:center;justify-content:center;text-align:center}}
+</style></head><body><div>[{html_lib.escape(video_code)}] 123av {detail}<br>正在尋找備用來源...</div><script>
+window.parent.postMessage({{type:'japp-playback-state', code:{json.dumps(video_code, ensure_ascii=False)}, state:'error', detail:{json.dumps(detail, ensure_ascii=False)}}}, '*');
+</script></body></html>"""
+                        encoded = error_html.encode('utf-8')
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Content-Length', str(len(encoded)))
                         self.end_headers()
+                        self.wfile.write(encoded)
                         return
 
             elif '/missav_proxy' in parsed_path.path:
@@ -1092,7 +1169,7 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
 <html>
 <head>
     <meta charset="utf-8">
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+    <script src="http://127.0.0.1:{proxy_port}/vendor/hls.min.js"></script>
     <style>
         body, html {{ margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }}
         video {{ width:100%; height:100%; object-fit:contain; }}
@@ -2081,6 +2158,8 @@ def av123_reachable():
     mark_av123_reachable(ok)
     return ok
 
+
+PLAYBACK_FALLBACK_CACHE = {}
 
 JAVMIX_FALLBACK = {
     '/tw/new': 'https://javmix.tv/',
@@ -3988,7 +4067,43 @@ class Api:
                 
         return sorted(list(set(matching_pages)))
 
+    def get_playback_fallback(self, code):
+        """Javmix player for the same code, used when the 123av player cannot play. Only a result
+        whose code matches exactly is used; nothing saved (favorites, presets) is changed."""
+        ccode = clean_code(code or '').upper()
+        if not ccode or ccode in ('未知番號',):
+            return {'success': False, 'reason': '沒有番號，無法尋找備用來源'}
+        cached = PLAYBACK_FALLBACK_CACHE.get(ccode)
+        if cached and time.time() - cached[0] < 1800:
+            return cached[1]
+        result = {'success': False, 'reason': f'Javmix 也找不到 {ccode}'}
+        try:
+            scraper = JavmixScraper(self)
+            search_url = f"https://javmix.tv/?s={urllib.parse.quote(ccode)}"
+            ok, page_html = scraper.fetch(search_url)
+            if not ok:
+                result = {'success': False, 'reason': 'Javmix 目前也無法連線'}
+            else:
+                rows = scraper.parse_list(page_html, search_url).get('videos', [])
+                match = next((row for row in rows if row.get('url') and
+                              clean_code(row.get('code') or '').upper() == ccode), None)
+                if match:
+                    embed = self.get_embed_url(match['url'], ccode)
+                    if embed:
+                        result = {'success': True, 'source': 'javmix', 'embed_url': embed, 'url': match['url']}
+        except Exception as error:
+            result = {'success': False, 'reason': f'尋找備用來源失敗：{error}'}
+        PLAYBACK_FALLBACK_CACHE[ccode] = (time.time(), result)
+        return result
+
     def get_embed_url(self, url, code=""):
+        embed = self._embed_url_for(url, code)
+        # Player pages read ?code= to load the AI subtitles of that video.
+        if code and embed and embed.startswith(f"http://127.0.0.1:{proxy_port}/") and 'code=' not in embed:
+            embed += ('&' if '?' in embed else '?') + 'code=' + urllib.parse.quote(clean_code(code).upper())
+        return embed
+
+    def _embed_url_for(self, url, code=""):
         site = identify_media_site(url or '')
         if site in ('jable', 'hanime', 'huangguo') and media_page_id(site, url) and PROXY_SERVER:
             token = uuid.uuid4().hex
@@ -4069,7 +4184,7 @@ class Api:
 <head>
     <meta charset="utf-8">
     <title>HLS Player</title>
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+    <script src="http://127.0.0.1:{proxy_port}/vendor/hls.min.js"></script>
     <style>
         body, html {{ margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }}
         video {{ width:100%; height:100%; object-fit:contain; }}
@@ -5446,6 +5561,7 @@ class Api:
             time.sleep(2.0)
             shutil.rmtree(os.path.dirname(zip_path), ignore_errors=True)
             zip_path = None
+            kill_subtitle_processes()  # os._exit skips atexit
             os._exit(0)
 
         except Exception as e:
