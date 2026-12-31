@@ -1126,6 +1126,15 @@ iframe {
     color: #0f172a;
 }
 
+.loop-slot.playing {
+    box-shadow: 0 0 0 2px #facc15;
+}
+
+.loop-slot.playing:not(.active) {
+    color: #facc15;
+    border-color: #facc15;
+}
+
 .modal-loop-buttons .loop-slot {
     min-width: 22px;
     height: 22px;

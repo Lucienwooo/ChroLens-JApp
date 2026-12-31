@@ -3,7 +3,7 @@ import sys
 import time
 
 # Disable web security to allow cross-origin iframe DOM access for Range Replay feature
-os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--disable-web-security --disable-site-isolation-trials'
+os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = ('--disable-web-security --disable-site-isolation-trials ' + os.environ.get('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', '')).strip()
 
 import html as html_lib
 import json
@@ -224,6 +224,46 @@ def strip_ads(html):
     html = re.sub(r'<script[^>]*?src=["\'][^"\']*?(exoclick|juicyads|trafficjunky|adspyglass|popcash|popunder|clkmon|clkrev|hilltopads|propellerads|adcash|adhese|adnxs|tsyndicate)[^"\']*?["\'][^>]*>.*?</script>', '', html, flags=re.IGNORECASE|re.DOTALL)
     html = re.sub(r'<iframe[^>]*?src=["\'][^"\']*?(exoclick|juicyads|trafficjunky|adspyglass|popcash|popunder|clkmon|clkrev|hilltopads|propellerads|adcash|adhese|adnxs|tsyndicate)[^"\']*?["\'][^>]*>.*?</iframe>', '', html, flags=re.IGNORECASE|re.DOTALL)
     return html
+
+PACKED_JS_RE = re.compile(r"\}\('(.*?)',\s*(\d+),\s*(\d+),\s*'(.*?)'\.split\('\|'\)", re.S)
+
+
+def unpack_packed_js(html):
+    """Decode Dean Edwards p.a.c.k.e.r blocks (Javmix hides its player iframes in them)."""
+    out = []
+    for payload, radix, count, words in PACKED_JS_RE.findall(html or ''):
+        radix = int(radix)
+        keys = words.split('|')
+        digits = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+        def decode(match):
+            word = match.group(0)
+            value = 0
+            try:
+                for ch in word:
+                    value = value * radix + digits.index(ch)
+            except ValueError:
+                return word
+            return keys[value] if value < len(keys) and keys[value] else word
+        try:
+            out.append(re.sub(r'\b\w+\b', decode, payload.replace("\\'", "'")))
+        except Exception:
+            continue
+    return '\n'.join(out)
+
+
+# Javmix player hosts in the order JApp prefers them.
+JAVMIX_PLAYER_HOSTS = ('iplayerhls.com', 'streamtape.com', 'lplaygo.com', 'embedorigin.cc', 'minochinos.com', 'vsembed.com')
+
+
+def javmix_player_embed(html):
+    srcs = re.findall(r'<iframe id="embed" src="(https?://[^"]+)"', unpack_packed_js(html))
+    for host in JAVMIX_PLAYER_HOSTS:
+        for src in srcs:
+            if urllib.parse.urlparse(src).hostname in (host, 'www.' + host):
+                return src
+    return srcs[0] if srcs else None
+
 
 def resolve_javmix_candidates(target_url):
     s_match = re.search(r'\?s=([^&]+)', target_url)
@@ -496,6 +536,8 @@ class VideoProxyHandler(BaseHTTPRequestHandler):
                         elif re.search(r'\|([a-zA-Z0-9_-]{8,24})\|minochinos\|', html):
                             m_mc = re.search(r'\|([a-zA-Z0-9_-]{8,24})\|minochinos\|', html)
                             embed_src = f"https://minochinos.com/e/{m_mc.group(1)}"
+                        elif javmix_player_embed(html):
+                            embed_src = javmix_player_embed(html)
                         else:
                             ad_keywords = ['ad', 'banner', 'pop', 'tracker', 'cloudflare', 'google', 'analytics', 'javmix.tv', 'whitetrafsa', 'bance']
                             for src in re.findall(r'<iframe[^>]+src=["\']((?:https?:)?//[^"\']+)["\'\s]', html, re.IGNORECASE):
@@ -5577,6 +5619,8 @@ class Api:
                 shutil.rmtree(os.path.dirname(zip_path), ignore_errors=True)
 
 if __name__ == '__main__':
+    from network.webview_guard import install as install_webview_guard
+    install_webview_guard(safe_print)
     api = Api()
     html_path = os.path.join(get_resource_path(), 'index.html')
     window_title = f"JApp_{VERSION}"

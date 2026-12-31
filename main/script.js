@@ -2947,6 +2947,62 @@ function replaySegmentComplete(item) {
     return Boolean(item) && item.end !== null && item.end > item.start;
 }
 
+// Chained replay: clicking slot N plays N, then every later saved slot in order (empty ones skipped),
+// then back to N. The selected slot stays the one the user edits; playIdx is the one playing now.
+function replayChain(segments, selected) {
+    if (!replaySegmentComplete(segments[selected])) return [];
+    const chain = [selected];
+    for (let i = selected + 1; i < segments.length; i++) {
+        if (replaySegmentComplete(segments[i])) chain.push(i);
+    }
+    return chain;
+}
+
+// One monitor tick. state keeps playIdx and lastJump between ticks. Returns true when playIdx changed.
+function stepReplayChain(state, segments, selected, video) {
+    const chain = replayChain(segments, selected);
+    if (!chain.length) {
+        const changed = state.playIdx !== null && state.playIdx !== undefined;
+        state.playIdx = null;
+        return changed;
+    }
+    let changed = false;
+    if (!chain.includes(state.playIdx)) {
+        state.playIdx = chain[0];
+        changed = true;
+    }
+    if (!video || video.seeking || (video.readyState < 2 && !video.ended)) return changed;
+    // Give a seek issued by the previous jump time to land before judging the position again.
+    if (Date.now() - (state.lastJump || 0) < 700) return changed;
+    const now = video.currentTime;
+    const current = segments[state.playIdx];
+    const inside = item => now >= item.start && now < item.end;
+    if (!inside(current)) {
+        // The user dragged into another segment of the chain: follow it instead of jumping away.
+        const other = chain.find(i => i !== state.playIdx && inside(segments[i]));
+        if (other !== undefined) {
+            state.playIdx = other;
+            return true;
+        }
+    }
+    if (video.ended || now >= current.end - 0.05) {
+        const next = chain[(chain.indexOf(state.playIdx) + 1) % chain.length];
+        if (next !== state.playIdx) changed = true;
+        state.playIdx = next;
+        state.lastJump = Date.now();
+        video.currentTime = segments[next].start;
+        if (video.paused || video.ended) video.play().catch(() => {});
+    }
+    return changed;
+}
+
+function paintReplayPlaying(buttons, playIdx) {
+    buttons.forEach(button => {
+        const playing = playIdx !== null && playIdx !== undefined && Number(button.dataset.slot) === playIdx;
+        button.classList.toggle('playing', playing);
+    });
+}
+
 function replaySlotTitle(item, number) {
     if (!item) return `片段 ${number}：未設定`;
     return `片段 ${number}：${formatTime(item.start)} → ${item.end === null ? '...' : formatTime(item.end)}`;
@@ -3005,6 +3061,8 @@ function setLoopEnd(paneId) {
     commitPaneSegment(paneId);
 
     // 當下就是終點了，設定後立刻回到起點播放
+    data.playIdx = data.segIndex;
+    data.lastJump = Date.now();
     video.currentTime = data.start;
 
     showToast(`片段 ${data.segIndex + 1} 開始重播：${formatTime(data.start)} → ${formatTime(data.end)}`);
@@ -3054,8 +3112,10 @@ function paintPaneLoop(paneId) {
         const item = data.segments[index];
         button.classList.toggle('active', index === data.segIndex);
         button.classList.toggle('has', replaySegmentComplete(item));
-        button.title = replaySlotTitle(item, index + 1) + '（點一下切換到此片段）';
+        button.title = replaySlotTitle(item, index + 1) + '（點一下從此片段開始接續重播）';
     });
+    if (!replayChain(data.segments, data.segIndex).includes(data.playIdx)) data.playIdx = null;
+    paintReplayPlaying(pane.querySelectorAll('.loop-slot'), data.playIdx);
 }
 
 function selectLoopSlot(paneId, index) {
@@ -3065,6 +3125,8 @@ function selectLoopSlot(paneId, index) {
     const item = data.segments[index];
     data.start = item ? item.start : null;
     data.end = item ? item.end : null;
+    data.playIdx = replaySegmentComplete(item) ? index : null;
+    data.lastJump = Date.now();
     paintPaneLoop(paneId);
     saveVideoSegmentMemory(paneId);
     if (replaySegmentComplete(item)) {
@@ -3073,10 +3135,17 @@ function selectLoopSlot(paneId, index) {
             video.currentTime = item.start;
             video.play().catch(() => {});
         }
-        showToast(`切換到片段 ${index + 1}：${formatTime(item.start)} → ${formatTime(item.end)}`);
+        showToast(replayChainToast(data.segments, index));
     } else {
         showToast(`切換到片段 ${index + 1}（未設定，按起點／終點設定）`);
     }
+}
+
+function replayChainToast(segments, index) {
+    const chain = replayChain(segments, index);
+    if (chain.length > 1) return `接續重播：片段 ${chain.map(i => i + 1).join(' → ')} → ${index + 1}`;
+    const item = segments[index];
+    return `重播片段 ${index + 1}：${formatTime(item.start)} → ${formatTime(item.end)}`;
 }
 
 function saveVideoSegmentMemory(paneId) {
@@ -3134,15 +3203,9 @@ function startLoopMonitor(paneId) {
         }
         
         const video = ensureActiveVideo(paneId);
-        if (video && data.start !== null && data.end !== null) {
-            // Skip if video is currently seeking or stalled to prevent infinite buffering
-            if (video.seeking || video.readyState < 2) return;
-            if (video.currentTime >= data.end) {
-                video.currentTime = data.start;
-                if (video.paused) {
-                    video.play().catch(() => {});
-                }
-            }
+        if (stepReplayChain(data, data.segments, data.segIndex, video)) {
+            const pane = document.getElementById(paneId);
+            if (pane) paintReplayPlaying(pane.querySelectorAll('.loop-slot'), data.playIdx);
         }
     }, 250);
 }
@@ -4299,7 +4362,7 @@ function getPlayerVideoElement() {
     return null;
 }
 
-const modalLoopState = { start: null, end: null, timer: null, segments: [null, null, null], index: 0, videoCode: '' };
+const modalLoopState = { start: null, end: null, timer: null, segments: [null, null, null], index: 0, videoCode: '', playIdx: null, lastJump: 0 };
 
 function modalFavorite() {
     const target = (modalLoopState.videoCode || '').toLowerCase().trim();
@@ -4323,6 +4386,8 @@ function selectModalLoopSlot(index) {
     const item = modalLoopState.segments[index];
     modalLoopState.start = item ? item.start : null;
     modalLoopState.end = item ? item.end : null;
+    modalLoopState.playIdx = replaySegmentComplete(item) ? index : null;
+    modalLoopState.lastJump = Date.now();
     const favorite = modalFavorite();
     if (favorite) {
         writeReplaySegments(favorite, modalLoopState.segments, index);
@@ -4335,7 +4400,7 @@ function selectModalLoopSlot(index) {
             video.currentTime = item.start;
             video.play().catch(() => {});
         }
-        showToast(`切換到片段 ${index + 1}：${formatTime(item.start)} → ${formatTime(item.end)}`);
+        showToast(replayChainToast(modalLoopState.segments, index));
     } else {
         showToast(`切換到片段 ${index + 1}（未設定，按起點／終點設定）`);
     }
@@ -4351,8 +4416,10 @@ function updateModalLoopDisplay() {
         const item = modalLoopState.segments[index];
         button.classList.toggle('active', index === modalLoopState.index);
         button.classList.toggle('has', replaySegmentComplete(item));
-        button.title = replaySlotTitle(item, index + 1) + '（點一下切換到此片段）';
+        button.title = replaySlotTitle(item, index + 1) + '（點一下從此片段開始接續重播）';
     });
+    if (!replayChain(modalLoopState.segments, modalLoopState.index).includes(modalLoopState.playIdx)) modalLoopState.playIdx = null;
+    paintReplayPlaying(document.querySelectorAll('#modalLoopOverlay .loop-slot'), modalLoopState.playIdx);
     if (startButton) startButton.textContent = modalLoopState.start === null ? '起點' : formatTime(modalLoopState.start);
     if (endButton) endButton.textContent = modalLoopState.end === null ? '終點' : formatTime(modalLoopState.end);
     if (display) {
@@ -4373,6 +4440,8 @@ function setupModalLoopControls(enabled, videoObj = null) {
     const current = state.segments[state.index];
     modalLoopState.start = current ? current.start : null;
     modalLoopState.end = current ? current.end : null;
+    modalLoopState.playIdx = null;
+    modalLoopState.lastJump = 0;
     const overlay = document.getElementById('modalLoopOverlay');
     if (!overlay) return;
     overlay.classList.toggle('hidden', !enabled);
@@ -4381,10 +4450,8 @@ function setupModalLoopControls(enabled, videoObj = null) {
 
     modalLoopState.timer = setInterval(() => {
         const video = getPlayerVideoElement();
-        if (!video || modalLoopState.start === null || modalLoopState.end === null || video.seeking || video.readyState < 2) return;
-        if (video.currentTime >= modalLoopState.end) {
-            video.currentTime = modalLoopState.start;
-            if (video.paused) video.play().catch(() => {});
+        if (stepReplayChain(modalLoopState, modalLoopState.segments, modalLoopState.index, video)) {
+            paintReplayPlaying(document.querySelectorAll('#modalLoopOverlay .loop-slot'), modalLoopState.playIdx);
         }
     }, 150);
 }
@@ -4405,6 +4472,8 @@ function setModalLoopEnd() {
     const endTime = video.currentTime;
     if (endTime <= modalLoopState.start) return showToast('終點需晚於起點');
     modalLoopState.end = endTime;
+    modalLoopState.playIdx = modalLoopState.index;
+    modalLoopState.lastJump = Date.now();
     video.currentTime = modalLoopState.start;
     commitModalSegment();
     video.play().catch(() => {});
